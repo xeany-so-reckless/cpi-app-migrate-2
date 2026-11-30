@@ -9,15 +9,15 @@ use Illuminate\Support\Facades\Hash;
 class ManagerUserSeeder extends Seeder
 {
     /**
-     * Akun untuk modul PPIC (role MANAGER) - MGR01 (DENDI SUSILO).
-     * Hanya bisa akses Dashboard PPIC.
+     * Akun MGR01 (DENDI SUSILO) - ditempelkan SEMUA role
+     * supaya bisa mengakses semua menu.
      */
     public function run(): void
     {
-        $roleId = DB::table('roles')->where('name', 'manager')->value('id');
+        $roleIds = DB::table('roles')->pluck('id');
 
-        if (! $roleId) {
-            $this->command?->warn("Role 'manager' belum ada. Jalankan migration role terlebih dahulu.");
+        if ($roleIds->isEmpty()) {
+            $this->command?->warn('Belum ada role. Jalankan seeder/migration role terlebih dahulu.');
             return;
         }
 
@@ -40,18 +40,11 @@ class ManagerUserSeeder extends Seeder
             ]);
         }
 
-        $alreadyHasRole = DB::table('role_user')
-            ->where('user_id', $userId)
-            ->where('role_id', $roleId)
-            ->exists();
-
-        if (! $alreadyHasRole) {
-            DB::table('role_user')->insert([
-                'user_id'    => $userId,
-                'role_id'    => $roleId,
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
+        foreach ($roleIds as $roleId) {
+            DB::table('role_user')->updateOrInsert(
+                ['user_id' => $userId, 'role_id' => $roleId],
+                ['created_at' => now(), 'updated_at' => now()]
+            );
         }
     }
 }
