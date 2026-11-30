@@ -137,6 +137,7 @@ class OutboundController extends Controller
                         'kodeProduksi' => $bag->kode_produksi,
                         'kg'           => (float) $bag->kg,
                         'keterangan'   => $bag->keterangan,
+                        'warna'        => $bag->warna, // hanya terisi untuk bag Stock Adjustment
                         'namaProduk'   => $bag->batch->produk->name
                             ?? $bag->produk->name
                             ?? $namaCadangan,
@@ -213,7 +214,10 @@ class OutboundController extends Controller
      *       cell_id: 1,
      *       bags: [
      *         { type: 'batch', batch_id: 5, nomor_bag: 3 },
-     *         { type: 'generic' }   // ambil SEMUA sisa stock generik cell ini
+     *         // Stock Adjustment: 1 elemen = 1 bag, kg diinput manual.
+     *         // warna null = bag tanpa data warna.
+     *         { type: 'generic', warna: 'merah', kg: 26.5 },
+     *         { type: 'generic', warna: null, kg: 25 }
      *       ]
      *     },
      *     ...
@@ -227,9 +231,13 @@ class OutboundController extends Controller
      *                             // sekali dari frontend.
      * }
      *
-     * PENTING: kg & kode_produksi TIDAK dipercaya dari input client -
-     * semua di-lookup ulang dari data server (batch asli / Cell) supaya
-     * tidak bisa dimanipulasi dan supaya konsisten dengan availableBags().
+     * PENTING: untuk bag BATCH, kg & kode_produksi TIDAK dipercaya dari
+     * input client - di-lookup ulang dari data server supaya konsisten
+     * dengan availableBags(). Hanya bag Stock Adjustment yang kg-nya
+     * diambil dari input Checker (wajib > 0, maks 1 angka desimal).
+     * Jumlah bag per warna tetap divalidasi terhadap sisa di server.
+     *
+     * Kalau ada bag yang sudah tidak tersedia, SELURUH DO ditolak.
      */
     public function store(Request $request): JsonResponse
     {
@@ -241,11 +249,14 @@ class OutboundController extends Controller
             'no_pol'                     => ['required', 'string', 'max:20'],
             'nama_driver'                => ['required', 'string', 'max:100'],
             'cells'                      => ['required', 'array', 'min:1'],
-            'cells.*.cell_id'            => ['required', 'integer', 'exists:cells,id'],
+            'cells.*.cell_id'            => ['required', 'integer', 'distinct', 'exists:cells,id'],
             'cells.*.bags'               => ['required', 'array', 'min:1'],
             'cells.*.bags.*.type'        => ['required', 'in:batch,generic'],
             'cells.*.bags.*.batch_id'    => ['required_if:cells.*.bags.*.type,batch', 'nullable', 'integer'],
             'cells.*.bags.*.nomor_bag'   => ['required_if:cells.*.bags.*.type,batch', 'nullable', 'integer', 'between:1,10'],
+            'cells.*.bags.*.warna'       => ['nullable', 'in:merah,biru,hijau,kuning'],
+            // Tanpa batas wajar per bag; max hanya mengikuti kapasitas kolom decimal(10,2).
+            'cells.*.bags.*.kg'          => ['required_if:cells.*.bags.*.type,generic', 'nullable', 'numeric', 'gt:0', 'max:99999999.99', 'regex:/^\d+(\.\d)?$/'],
             // BARU - Tir, opsional sepenuhnya (khusus truk besar). Cuma
             // jumlah_bag yang diisi user - tir_ke/label "Tir 1", "Tir 2"
             // otomatis dari urutan array, bukan nomor segel manual.
@@ -253,6 +264,13 @@ class OutboundController extends Controller
             'tirs.*.items'               => ['required', 'array', 'min:1'],
             'tirs.*.items.*.produk_id'   => ['nullable', 'integer', 'exists:products,id'],
             'tirs.*.items.*.jumlah_bag'  => ['required', 'integer', 'min:1'],
+        ], [
+            'cells.*.cell_id.distinct'         => 'Cell yang sama tidak boleh dimasukkan dua kali dalam 1 DO.',
+            'cells.*.bags.*.kg.required_if'    => 'Kg setiap bag Stock Adjustment wajib diisi.',
+            'cells.*.bags.*.kg.numeric'        => 'Kg bag Stock Adjustment harus berupa angka.',
+            'cells.*.bags.*.kg.gt'             => 'Kg bag Stock Adjustment harus lebih dari 0.',
+            'cells.*.bags.*.kg.max'            => 'Kg bag Stock Adjustment terlalu besar.',
+            'cells.*.bags.*.kg.regex'          => 'Kg bag Stock Adjustment maksimal 1 angka di belakang koma.',
         ]);
 
         // REVISI 2 - produk di Data Tir harus termasuk produk dari Cell yang
@@ -275,6 +293,17 @@ class OutboundController extends Controller
         }
 
         $shipment = DB::transaction(function () use ($data, $request) {
+            // Kunci semua Cell di DO ini supaya 2 Checker (atau pemindahan
+            // stock) tidak memakai stock yang sama bersamaan. HARUS jadi
+            // query pertama di transaksi supaya pembacaan sisa stock
+            // sesudahnya memakai data terbaru. Urut by id (sama seperti
+            // StockController::transfer()) supaya tidak deadlock.
+            $cells = Cell::whereIn('id', collect($data['cells'])->pluck('cell_id'))
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+
             $shipment = OutboundShipment::create([
                 'tanggal'         => $data['tanggal'],
                 'no_do'           => strtoupper(trim($data['no_do'])),
@@ -287,7 +316,7 @@ class OutboundController extends Controller
             ]);
 
             foreach ($data['cells'] as $cellInput) {
-                $this->processCellOutbound($shipment, $cellInput);
+                $this->processCellOutbound($shipment, $cells->get((int) $cellInput['cell_id']), $cellInput);
             }
 
             // BARU - simpan Tir kalau ada. tir_ke mengikuti urutan array
@@ -334,9 +363,16 @@ class OutboundController extends Controller
     }
 
     /**
-     * Proses 1 Cell dalam 1 DO: validasi ulang bag yang dicentang masih
+     * Proses 1 Cell dalam 1 DO: validasi ulang bag yang dipilih masih
      * benar-benar tersedia (anti race-condition/manipulasi), lalu buat
      * 1 baris cell_stock_adjustment (sumber='outbound') + detail bag-nya.
+     *
+     * $cell harus sudah di-lockForUpdate() oleh pemanggil.
+     *
+     * REVISI (Ambil sebagian): bag Stock Adjustment disimpan 1 baris per
+     * bag dengan warna & kg manual, dan warnanya ikut mengurangi saldo
+     * warna. Kalau stock Stock Adjustment habis, selisih kg dinolkan lewat
+     * catatan terpisah (sumber='koreksi_kg').
      *
      * REVISI STEP 8: di ujung method ini, setelah adjustment tercatat,
      * dipanggil $cell->releaseJikaKosong() - supaya begitu barang yang
@@ -347,10 +383,8 @@ class OutboundController extends Controller
      * dibaca DI AWAL, sebelum releaseJikaKosong() sempat melepas kunci,
      * lalu disimpan di baris bag generik (kolom produk_id).
      */
-    private function processCellOutbound(OutboundShipment $shipment, array $cellInput): void
+    private function processCellOutbound(OutboundShipment $shipment, Cell $cell, array $cellInput): void
     {
-        $cell = Cell::findOrFail($cellInput['cell_id']);
-
         // Produk yang mengunci Cell ini SAAT INI - harus dibaca sebelum
         // releaseJikaKosong() di akhir method (yang bisa mengosongkannya).
         $produkIdCell = $cell->current_product_id;
@@ -360,6 +394,10 @@ class OutboundController extends Controller
         if ($cell->isSimpanan()) {
             abort(422, "Cell {$cell->kode_cell} adalah cell simpanan dan tidak bisa di-Outbound.");
         }
+
+        $inputs = collect($cellInput['bags']);
+        $batchInputs = $inputs->where('type', 'batch');
+        $genericInputs = $inputs->where('type', 'generic')->values();
 
         // Ambil ulang daftar bag yang MASIH tersedia sekarang (bukan
         // dari input client) - supaya kalau ada bag yang sudah kepakai
@@ -373,26 +411,19 @@ class OutboundController extends Controller
         $warnaBag = ['merah' => 0, 'biru' => 0, 'hijau' => 0, 'kuning' => 0];
         $warnaKg = ['merah' => 0.0, 'biru' => 0.0, 'hijau' => 0.0, 'kuning' => 0.0];
         $bagRowsToInsert = [];
-        $pakaiGeneric = false;
+        $sudahDipilih = [];
 
-        foreach ($cellInput['bags'] as $bagInput) {
-            if ($bagInput['type'] === 'generic') {
-                $pakaiGeneric = true;
-                continue;
-            }
-
-            $key = $bagInput['batch_id'].'-'.$bagInput['nomor_bag'];
+        foreach ($batchInputs as $bagInput) {
+            $key = ((int) $bagInput['batch_id']).'-'.((int) $bagInput['nomor_bag']);
             $bag = $availableBatchBags->get($key);
 
-            if (! $bag) {
-                // Bag ini sudah tidak tersedia lagi (mungkin baru saja
-                // keluar lewat DO lain) - lewati saja daripada gagal
-                // total, tapi baiknya sistem kasih tahu di response FE
-                // kalau ada bag yang di-skip (silakan sesuaikan sesuai
-                // kebutuhan UX, sementara di-skip diam-diam).
-                continue;
+            // Bag sudah tidak tersedia (mungkin baru keluar lewat DO lain
+            // atau dipindah), atau terkirim dua kali - tolak seluruh DO.
+            if (! $bag || isset($sudahDipilih[$key])) {
+                abort(422, "Ada bag di Cell {$cell->kode_cell} yang sudah tidak tersedia. DO belum disimpan. Hapus Cell ini dari DO, lalu tambahkan lagi.");
             }
 
+            $sudahDipilih[$key] = true;
             $totalBag++;
             $totalKg += $bag['kg'];
 
@@ -409,36 +440,42 @@ class OutboundController extends Controller
                 'kode_produksi' => $bag['kode_produksi'],
                 'produk_id'     => null, // bag batch: produk sudah ada di batch
                 'keterangan'    => null,
+                'warna'         => null,
             ];
         }
 
-        $genericBagCount = 0;
-        $genericKg = 0.0;
-        if ($pakaiGeneric) {
-            $genericBagCount = $cell->genericAdjustmentBag();
-            $genericKg = $cell->genericAdjustmentKg();
+        // Jumlah bag Stock Adjustment yang diambil per warna.
+        $diambilPerWarna = ['merah' => 0, 'biru' => 0, 'hijau' => 0, 'kuning' => 0];
 
-            if ($genericBagCount > 0) {
-                $totalBag += $genericBagCount;
-                $totalKg += $genericKg;
+        if ($genericInputs->isNotEmpty()) {
+            $this->pastikanStockGenericCukup($cell, $cell->saldoGeneric(), $genericInputs->all());
+
+            foreach ($genericInputs as $bagInput) {
+                $warna = $bagInput['warna'] ?? null;
+                $kg = round((float) $bagInput['kg'], 1);
+
+                $totalBag++;
+                $totalKg += $kg;
+
+                if ($warna !== null) {
+                    $diambilPerWarna[$warna]++;
+                    $warnaBag[$warna]++;
+                    $warnaKg[$warna] += $kg;
+                }
 
                 $bagRowsToInsert[] = [
                     'batch_id'      => null,
                     'nomor_bag'     => null,
-                    'kg'            => $genericKg,
+                    'kg'            => $kg,
                     'kode_produksi' => null,
                     'produk_id'     => $produkIdCell, // supaya nama produk tetap ada di Riwayat/PDF
                     'keterangan'    => 'Stock Adjustment',
+                    'warna'         => $warna,
                 ];
             }
         }
 
-        if ($totalBag === 0) {
-            // Tidak ada bag valid yang benar-benar keluar untuk cell ini
-            // (semua sudah terpakai DO lain) - lewati cell ini tanpa
-            // membuat adjustment kosong.
-            return;
-        }
+        $totalKg = round($totalKg, 2);
 
         $jumlahSistemSebelumBag = $cell->stockBag();
         $jumlahSistemSebelumKg = $cell->stockKg();
@@ -449,16 +486,16 @@ class OutboundController extends Controller
             'jumlah_aktual'         => $jumlahSistemSebelumBag - $totalBag,
             'selisih'               => -$totalBag,
             'kg_sistem_sebelum'     => $jumlahSistemSebelumKg,
-            'kg_aktual'             => $jumlahSistemSebelumKg - $totalKg,
+            'kg_aktual'             => round($jumlahSistemSebelumKg - $totalKg, 2),
             'selisih_kg'            => -$totalKg,
             'bag_merah'             => -$warnaBag['merah'],
             'bag_biru'              => -$warnaBag['biru'],
             'bag_hijau'             => -$warnaBag['hijau'],
             'bag_kuning'            => -$warnaBag['kuning'],
-            'kg_merah'              => -$warnaKg['merah'],
-            'kg_biru'               => -$warnaKg['biru'],
-            'kg_hijau'              => -$warnaKg['hijau'],
-            'kg_kuning'             => -$warnaKg['kuning'],
+            'kg_merah'              => -round($warnaKg['merah'], 2),
+            'kg_biru'               => -round($warnaKg['biru'], 2),
+            'kg_hijau'              => -round($warnaKg['hijau'], 2),
+            'kg_kuning'             => -round($warnaKg['kuning'], 2),
             'sumber'                => 'outbound',
             'nama_file'             => null,
             'user_id'               => $shipment->checker_user_id,
@@ -478,10 +515,97 @@ class OutboundController extends Controller
             ]));
         }
 
+        // Dipanggil SETELAH baris bag tersimpan, supaya saldo sudah terbaru.
+        if ($genericInputs->isNotEmpty()) {
+            $this->catatKoreksiKg($shipment, $cell, $diambilPerWarna);
+        }
+
         // STEP 8 - stock Cell ini baru saja berkurang (bisa jadi sampai
         // 0 kalau ini pengeluaran terakhir). Cek & lepas kunci produk
         // kalau memang sudah kosong sekarang.
         $cell->releaseJikaKosong();
+    }
+
+    /**
+     * Tolak kalau bag Stock Adjustment yang diminta melebihi sisa total,
+     * sisa per warna, atau sisa tanpa warna.
+     *
+     * $saldo = hasil Cell::saldoGeneric().
+     */
+    private function pastikanStockGenericCukup(Cell $cell, array $saldo, array $genericInputs): void
+    {
+        $diminta = count($genericInputs);
+
+        if ($diminta > $saldo['bag']) {
+            abort(422, "Stock Adjustment di Cell {$cell->kode_cell} tidak cukup. Sisa {$saldo['bag']} bag, diminta {$diminta} bag. Hapus Cell ini dari DO, lalu tambahkan lagi.");
+        }
+
+        $perWarna = collect($genericInputs)->countBy(fn ($b) => $b['warna'] ?? 'tanpa_warna');
+
+        foreach ($perWarna as $warna => $jumlah) {
+            $sisa = $warna === 'tanpa_warna'
+                ? $saldo['tanpa_warna_bag']
+                : $saldo['warna'][$warna]['bag'];
+
+            if ($jumlah > $sisa) {
+                $label = $warna === 'tanpa_warna' ? 'Tanpa Warna' : ucfirst($warna);
+                abort(422, "Stock Adjustment {$label} di Cell {$cell->kode_cell} tidak cukup. Sisa {$sisa} bag, diminta {$jumlah} bag. Hapus Cell ini dari DO, lalu tambahkan lagi.");
+            }
+        }
+    }
+
+    /**
+     * Nolkan selisih kg (sisa atau minus) antara catatan Excel dan
+     * timbangan keluar, lewat 1 catatan terpisah supaya bisa diaudit:
+     * - warna yang baru saja habis -> kg warna itu dinolkan;
+     * - seluruh bag Stock Adjustment habis -> kg total & semua warna
+     *   dinolkan.
+     * Jumlah bag tidak diubah. Kg bag batch tidak tersentuh.
+     */
+    private function catatKoreksiKg(OutboundShipment $shipment, Cell $cell, array $diambilPerWarna): void
+    {
+        $saldo = $cell->saldoGeneric();
+        $semuaHabis = $saldo['bag'] === 0;
+
+        $koreksiWarna = [];
+
+        foreach ($saldo['warna'] as $warna => $nilai) {
+            $baruHabis = ($diambilPerWarna[$warna] ?? 0) > 0 && $nilai['bag'] === 0;
+
+            $koreksiWarna[$warna] = ($semuaHabis || $baruHabis) && abs($nilai['kg']) >= 0.005
+                ? -$nilai['kg']
+                : 0;
+        }
+
+        $koreksiTotal = $semuaHabis && abs($saldo['kg']) >= 0.005 ? -$saldo['kg'] : 0;
+
+        if ($koreksiTotal == 0 && count(array_filter($koreksiWarna)) === 0) {
+            return;
+        }
+
+        $stockBag = $cell->stockBag();
+        $stockKg = $cell->stockKg();
+
+        CellStockAdjustment::create([
+            'cell_id'               => $cell->id,
+            'jumlah_sistem_sebelum' => $stockBag,
+            'jumlah_aktual'         => $stockBag,
+            'selisih'               => 0,
+            'kg_sistem_sebelum'     => $stockKg,
+            'kg_aktual'             => round($stockKg + $koreksiTotal, 2),
+            'selisih_kg'            => $koreksiTotal,
+            'bag_merah'             => 0,
+            'bag_biru'              => 0,
+            'bag_hijau'             => 0,
+            'bag_kuning'            => 0,
+            'kg_merah'              => $koreksiWarna['merah'],
+            'kg_biru'               => $koreksiWarna['biru'],
+            'kg_hijau'              => $koreksiWarna['hijau'],
+            'kg_kuning'             => $koreksiWarna['kuning'],
+            'sumber'                => 'koreksi_kg',
+            'nama_file'             => null,
+            'user_id'               => $shipment->checker_user_id,
+        ]);
     }
 
     /**

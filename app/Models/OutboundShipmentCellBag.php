@@ -8,21 +8,29 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class OutboundShipmentCellBag extends Model
 {
     /**
-     * Detail 1 bag yang keluar dalam 1 shipment_cell.
+     * Detail 1 bag yang keluar dalam 1 shipment_cell. SATU BARIS = SATU BAG,
+     * baik bag batch maupun bag "Stock Adjustment".
      *
-     * batch_id + nomor_bag NULL kalau bag ini berasal dari baris generik
+     * batch_id + nomor_bag NULL kalau bag ini berasal dari stock
      * "Stock Adjustment" (stock tanpa identitas batch asli, dari hasil
-     * upload Excel) - keterangan diisi untuk menjaga jejak.
+     * upload Excel) - kg-nya diinput manual oleh Checker dan keterangan
+     * diisi untuk menjaga jejak.
      *
-     * produk_id (BARU) - produk bag ini. Terutama diisi untuk baris
-     * generik, supaya nama produknya tetap bisa ditampilkan di Riwayat
+     * produk_id - produk bag ini. Terutama diisi untuk bag Stock
+     * Adjustment, supaya nama produknya tetap bisa ditampilkan di Riwayat
      * dan PDF Tally Loading. Untuk bag batch boleh NULL (produknya sudah
      * ada di batch).
      *
-     * PENTING: baris di tabel ini JUGA berfungsi sebagai penanda "bag X
-     * di batch Y sudah pernah keluar" - dipakai Cell::availableBags()
-     * (ditambahkan di Step 4) untuk exclude bag ini dari daftar centang
-     * cell yang sama di Outbound berikutnya.
+     * warna (BARU) - merah|biru|hijau|kuning untuk bag Stock Adjustment.
+     * NULL untuk bag batch (warnanya dari tanggal produksi batch) dan untuk
+     * bag Stock Adjustment tanpa data warna.
+     *
+     * PENTING: baris di tabel ini JUGA berfungsi sebagai penanda bag yang
+     * sudah keluar:
+     * - bag batch: dipakai Cell::daftarBagFisik() untuk exclude bag itu
+     *   dari daftar centang Outbound berikutnya;
+     * - bag Stock Adjustment: jumlah baris, warna, dan kg-nya dipakai
+     *   Cell::saldoGeneric() untuk menghitung sisa stock.
      */
     protected $fillable = [
         'outbound_shipment_cell_id',
@@ -32,6 +40,7 @@ class OutboundShipmentCellBag extends Model
         'kode_produksi',
         'produk_id',
         'keterangan',
+        'warna',
     ];
 
     public function shipmentCell(): BelongsTo
@@ -45,8 +54,8 @@ class OutboundShipmentCellBag extends Model
     }
 
     /**
-     * BARU - Produk yang tersimpan langsung di bag ini (dipakai untuk
-     * baris generik yang tidak punya batch).
+     * Produk yang tersimpan langsung di bag ini (dipakai untuk bag Stock
+     * Adjustment yang tidak punya batch).
      */
     public function produk(): BelongsTo
     {
@@ -55,7 +64,7 @@ class OutboundShipmentCellBag extends Model
 
     /**
      * True kalau bag ini asalnya dari batch asli (punya identitas),
-     * false kalau dari baris generik "Stock Adjustment".
+     * false kalau dari stock "Stock Adjustment".
      */
     public function isFromBatch(): bool
     {

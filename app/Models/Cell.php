@@ -517,61 +517,111 @@ class Cell extends Model
     }
 
     /**
-     * Total bag yang stock-nya TIDAK punya identitas batch asli - murni
-     * hasil penyesuaian manual upload Excel (sumber='upload_excel').
-     * SENGAJA tidak mengikutkan sumber 'outbound' supaya tidak dobel
-     * hitung dengan bag yang sudah pernah dikeluarkan.
+     * REVISI (Ambil sebagian) - Saldo stock "Stock Adjustment" (stock tanpa
+     * identitas batch asli, dari upload Excel) yang MASIH ADA di Cell ini.
      *
-     * Kalau nilainya > 0, berarti ada stock "misterius" di cell ini yang
-     * tidak bisa ditelusuri ke bag/batch tertentu - ditampilkan sebagai
-     * 1 baris generik "Stock Adjustment" di daftar centang Outbound.
+     * Sisa = data upload_excel - bag Stock Adjustment yang sudah keluar,
+     * dihitung total dan per warna. Satu baris di
+     * outbound_shipment_cell_bags = satu bag.
+     *
+     * CATATAN: data Outbound generik format lama (1 baris mewakili banyak
+     * bag) TIDAK didukung - harus sudah dibersihkan sebelum go-live.
+     *
+     * Format:
+     *  - 'bag'             sisa bag (minimal 0)
+     *  - 'kg'              sisa kg MENTAH: Excel - keluar + koreksi_kg
+     *  - 'warna'           ['merah' => ['bag' => int, 'kg' => float], ...]
+     *                      bag minimal 0, kg MENTAH
+     *  - 'tanpa_warna_bag' sisa bag yang tidak tercakup warna manapun
+     *
+     * Kg "MENTAH" boleh minus (timbangan keluar lebih besar dari catatan
+     * Excel). Angka ini dipakai Outbound untuk membuat catatan koreksi
+     * (sumber='koreksi_kg') saat bag-nya habis. Untuk tampilan pakai
+     * genericAdjustmentKg() / genericWarnaRingkasan() yang minimal 0.
+     */
+    public function saldoGeneric(): array
+    {
+        $daftarWarna = ['merah', 'biru', 'hijau', 'kuning'];
+
+        $kolom = [
+            'COALESCE(SUM(selisih), 0) as total_bag',
+            'COALESCE(SUM(selisih_kg), 0) as total_kg',
+        ];
+
+        foreach ($daftarWarna as $warna) {
+            $kolom[] = "COALESCE(SUM(bag_{$warna}), 0) as bag_{$warna}";
+            $kolom[] = "COALESCE(SUM(kg_{$warna}), 0) as kg_{$warna}";
+        }
+
+        $masuk = $this->adjustments()
+            ->where('sumber', 'upload_excel')
+            ->selectRaw(implode(', ', $kolom))
+            ->first();
+
+        // Koreksi kg hanya mengubah kg (total & per warna), tidak mengubah bag.
+        $koreksi = $this->adjustments()
+            ->where('sumber', 'koreksi_kg')
+            ->selectRaw(implode(', ', $kolom))
+            ->first();
+
+        // Bag Stock Adjustment yang sudah keluar dari Cell ini, per warna.
+        $keluar = OutboundShipmentCellBag::whereNull('batch_id')
+            ->where('keterangan', 'Stock Adjustment')
+            ->whereIn(
+                'outbound_shipment_cell_id',
+                OutboundShipmentCell::where('cell_id', $this->id)->select('id')
+            )
+            ->groupBy('warna')
+            ->selectRaw('warna, COUNT(*) as total_bag, COALESCE(SUM(kg), 0) as total_kg')
+            ->get();
+
+        $sisaBag = max(0, (int) $masuk->total_bag - (int) $keluar->sum('total_bag'));
+        $sisaKg = round(
+            (float) $masuk->total_kg - (float) $keluar->sum('total_kg') + (float) $koreksi->total_kg,
+            2
+        );
+
+        $perWarna = [];
+        $bagBerwarna = 0;
+
+        foreach ($daftarWarna as $warna) {
+            $baris = $keluar->firstWhere('warna', $warna);
+
+            $bag = max(0, (int) $masuk->{"bag_{$warna}"} - (int) ($baris->total_bag ?? 0));
+            $kg = round(
+                (float) $masuk->{"kg_{$warna}"}
+                    - (float) ($baris->total_kg ?? 0)
+                    + (float) $koreksi->{"kg_{$warna}"},
+                2
+            );
+
+            $perWarna[$warna] = ['bag' => $bag, 'kg' => $kg];
+            $bagBerwarna += $bag;
+        }
+
+        return [
+            'bag'             => $sisaBag,
+            'kg'              => $sisaKg,
+            'warna'           => $perWarna,
+            'tanpa_warna_bag' => max(0, $sisaBag - $bagBerwarna),
+        ];
+    }
+
+    /**
+     * Sisa bag Stock Adjustment. Kalau > 0, ditampilkan sebagai bagian
+     * "Stock Adjustment" di daftar bag Outbound.
      */
     public function genericAdjustmentBag(): int
     {
-        return max(0, (int) $this->genericAdjustmentQuery()->sum('selisih'));
+        return $this->saldoGeneric()['bag'];
     }
 
+    /**
+     * Sisa kg Stock Adjustment untuk tampilan (minimal 0).
+     */
     public function genericAdjustmentKg(): float
     {
-        return max(0, (float) $this->genericAdjustmentQuery()->sum('selisih_kg'));
-    }
-
-    /**
-     * REVISI - Adjustment upload_excel yang MASIH dihitung sebagai stock
-     * generik. Baris generik di Outbound selalu diambil SELURUHNYA (tidak
-     * bisa sebagian), jadi begitu pernah dikeluarkan, semua upload_excel
-     * yang id-nya sampai adjustment outbound itu dianggap sudah habis.
-     * Hanya upload_excel BARU setelah itu yang dihitung lagi.
-     *
-     * Ini mencegah baris "Stock Adjustment" muncul lagi di daftar centang
-     * setelah dikeluarkan, termasuk kalau Excel di-upload ulang nanti.
-     */
-    private function genericAdjustmentQuery()
-    {
-        $batasId = $this->idAdjustmentOutboundGenericTerakhir();
-
-        return $this->adjustments()
-            ->where('sumber', 'upload_excel')
-            ->when($batasId, fn ($q) => $q->where('id', '>', $batasId));
-    }
-
-    /**
-     * id cell_stock_adjustment dari Outbound TERAKHIR yang mengeluarkan
-     * baris generik "Stock Adjustment" di Cell ini. null kalau belum
-     * pernah.
-     */
-    private function idAdjustmentOutboundGenericTerakhir(): ?int
-    {
-        $id = OutboundShipmentCell::where('cell_id', $this->id)
-            ->whereIn(
-                'id',
-                OutboundShipmentCellBag::whereNull('batch_id')
-                    ->where('keterangan', 'Stock Adjustment')
-                    ->select('outbound_shipment_cell_id')
-            )
-            ->max('cell_stock_adjustment_id');
-
-        return $id !== null ? (int) $id : null;
+        return max(0.0, $this->saldoGeneric()['kg']);
     }
 
     /**
@@ -595,45 +645,26 @@ class Cell extends Model
     }
 
     /**
-     * BARU - Ringkasan warna untuk baris generik "Stock Adjustment",
-     * dijumlahkan dari kolom bag_/kg_ warna di adjustment upload_excel.
-     * Excel stock diisi sebagai total fisik cell (cell dikosongkan dulu
-     * sebelum upload), jadi angka ini sejalan dengan genericAdjustmentBag().
+     * Ringkasan SISA per warna untuk bagian "Stock Adjustment" di Outbound.
      *
-     * Return null kalau semua warna 0 / tidak ada datanya.
+     * $saldo boleh diisi hasil saldoGeneric() supaya tidak query ulang.
+     *
+     * Return null kalau tidak ada sisa bag berwarna.
      * Format: ['merah' => ['bag' => int, 'kg' => float], ...]
      */
-    public function genericWarnaRingkasan(): ?array
+    public function genericWarnaRingkasan(?array $saldo = null): ?array
     {
-        $row = $this->genericAdjustmentQuery()
-            ->selectRaw('
-                COALESCE(SUM(bag_merah), 0) as bag_merah,
-                COALESCE(SUM(bag_biru), 0) as bag_biru,
-                COALESCE(SUM(bag_hijau), 0) as bag_hijau,
-                COALESCE(SUM(bag_kuning), 0) as bag_kuning,
-                COALESCE(SUM(kg_merah), 0) as kg_merah,
-                COALESCE(SUM(kg_biru), 0) as kg_biru,
-                COALESCE(SUM(kg_hijau), 0) as kg_hijau,
-                COALESCE(SUM(kg_kuning), 0) as kg_kuning
-            ')
-            ->first();
-
-        if (! $row) {
-            return null;
-        }
+        $saldo ??= $this->saldoGeneric();
 
         $hasil = [];
         $adaData = false;
 
-        foreach (['merah', 'biru', 'hijau', 'kuning'] as $warna) {
-            $bag = max(0, (int) $row->{"bag_{$warna}"});
-            $kg = max(0, (float) $row->{"kg_{$warna}"});
-
-            if ($bag > 0) {
+        foreach ($saldo['warna'] as $warna => $nilai) {
+            if ($nilai['bag'] > 0) {
                 $adaData = true;
             }
 
-            $hasil[$warna] = ['bag' => $bag, 'kg' => round($kg, 2)];
+            $hasil[$warna] = ['bag' => $nilai['bag'], 'kg' => max(0.0, $nilai['kg'])];
         }
 
         return $adaData ? $hasil : null;
@@ -654,12 +685,14 @@ class Cell extends Model
      *  - 'tanggal_produksi' (null kalau generic)
      *  - 'warna'          (BARU) merah|biru|hijau|kuning untuk bag batch,
      *                     null kalau generic atau tanggal tidak ada
-     *  - 'warna_ringkasan' (BARU, hanya generic) bag & kg per warna dari
-     *                     upload Excel, atau null kalau tidak ada datanya
+     *  - 'warna_ringkasan' (hanya generic) SISA bag & kg per warna, atau
+     *                     null kalau tidak ada sisa bag berwarna
+     *  - 'tanpa_warna_bag' (hanya generic) sisa bag tanpa data warna
+     *  - 'jumlah_bag'      (hanya generic) total sisa bag
      *
-     * Baris 'generic' cuma MUNCUL 1 KALI mewakili SISA total
-     * genericAdjustmentBag()/genericAdjustmentKg() - karena stock jenis
-     * ini tidak punya identitas per-bag, jadi tidak bisa dipecah satu-satu.
+     * Baris 'generic' cuma MUNCUL 1 KALI membawa SISA saldoGeneric().
+     * Checker boleh mengambil sebagian: pilih jumlah bag per warna, lalu
+     * isi kg manual per bag.
      *
      * REVISI (Pemindahan):
      * - Cell simpanan selalu mengembalikan array kosong (barang simpanan
@@ -694,19 +727,20 @@ class Cell extends Model
         }
 
         // Baris generik untuk sisa stock tanpa identitas (upload Excel)
-        $genericBag = $this->genericAdjustmentBag();
-        if ($genericBag > 0) {
+        $saldo = $this->saldoGeneric();
+        if ($saldo['bag'] > 0) {
             $bags[] = [
                 'type'             => 'generic',
                 'batch_id'         => null,
                 'nomor_bag'        => null,
                 'kode_produksi'    => null,
                 'produk'           => null,
-                'kg'               => $this->genericAdjustmentKg(),
+                'kg'               => max(0.0, $saldo['kg']), // sisa kg catatan, hanya info
                 'tanggal_produksi' => null,
                 'warna'            => null,
-                'warna_ringkasan'  => $this->genericWarnaRingkasan(),
-                'jumlah_bag'       => $genericBag, // baris ini mewakili banyak bag sekaligus
+                'warna_ringkasan'  => $this->genericWarnaRingkasan($saldo),
+                'tanpa_warna_bag'  => $saldo['tanpa_warna_bag'],
+                'jumlah_bag'       => $saldo['bag'], // total sisa bag yang bisa diambil
             ];
         }
 

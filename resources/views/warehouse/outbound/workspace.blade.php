@@ -130,6 +130,25 @@
         }
         .bag-empty { padding: 20px; text-align: center; color: var(--muted); font-size: 0.85rem; }
 
+        /* Stock Adjustment: ambil sebagian per warna, kg manual per bag */
+        .sa-block { padding: 14px; border-bottom: 1px solid var(--line); font-size: 0.85rem; }
+        .sa-block:last-child { border-bottom: none; }
+        .sa-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+        .sa-hint { font-size: 0.75rem; color: var(--muted); margin-bottom: 8px; }
+        .sa-warna { border-top: 1px dashed var(--line); padding: 10px 0; }
+        .sa-warna-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+        .sa-warna-head .sa-sisa { min-width: 90px; }
+        .sa-ambil { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; font-size: 0.78rem; font-weight: 700; color: var(--muted); }
+        .sa-ambil .form-control { width: 90px; height: 40px; text-align: center; }
+        .sa-kg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
+        .sa-kg-grid:not(:empty) { margin-top: 10px; }
+        .sa-kg-grid label { text-transform: none; letter-spacing: 0; margin-bottom: 4px; }
+        .sa-kg-grid .form-control { height: 42px; text-align: right; font-family: 'JetBrains Mono', monospace; font-weight: 700; }
+        .form-control.sa-invalid { border-color: var(--danger); background: #fef2f2; }
+        .sa-total { border-top: 1px solid var(--line); padding-top: 10px; color: var(--muted); }
+        .sa-total b { color: var(--text); font-family: 'JetBrains Mono', monospace; }
+        .do-sa-detail { font-size: 0.75rem; color: var(--muted); margin-top: 6px; line-height: 1.5; }
+
         /* BARU - Warna karung (kuartal produksi). Selalu ada teks, bukan cuma warna. */
         .warna-badge {
             display: inline-flex; align-items: center; gap: 5px;
@@ -505,7 +524,9 @@
         try {
             const res = await apiFetch(`{{ url('warehouse/outbound/cells') }}/${cellId}`);
             currentCell = res.cell;
-            currentBags = sortBags(res.bags.map((b, idx) => ({ ...b, _key: bagKey(b), _checked: false })));
+            // _jumlah & _digits hanya dipakai baris Stock Adjustment:
+            // jumlah bag yang diambil per warna, dan angka kg yang diketik per bag.
+            currentBags = sortBags(res.bags.map(b => ({ ...b, _key: bagKey(b), _checked: false, _jumlah: {}, _digits: {} })));
 
             document.getElementById('detailKodeCell').innerText = currentCell.kodeCell;
 
@@ -552,20 +573,6 @@
         return `<span class="warna-badge warna-${warna}"><i class="warna-dot"></i>${teks ?? WARNA_LABEL[warna]}</span>`;
     }
 
-    // Ringkasan warna baris generik: {merah:{bag,kg}, ...} -> "3 Merah", "2 Biru", ...
-    function warnaRingkasanHtml(ringkasan) {
-        if (!ringkasan) return '';
-
-        const parts = WARNA_URUT
-            .filter(w => ringkasan[w] && Number(ringkasan[w].bag) > 0)
-            .map(w => {
-                const kg = Number(ringkasan[w].kg).toLocaleString('id-ID', { maximumFractionDigits: 1 });
-                return `<span title="${kg} Kg">${warnaBadge(w, `${ringkasan[w].bag} ${WARNA_LABEL[w]}`)}</span>`;
-            });
-
-        return parts.length ? `<span class="warna-group">${parts.join('')}</span>` : '';
-    }
-
     function renderBagList() {
         const container = document.getElementById('bagListContainer');
 
@@ -575,17 +582,7 @@
         }
 
         container.innerHTML = currentBags.map(b => {
-            if (b.type === 'generic') {
-                return `
-                    <label class="bag-item" style="cursor:pointer;">
-                        <input type="checkbox" ${b._checked ? 'checked' : ''} onchange="toggleBag('${b._key}', this.checked)">
-                        <span class="bag-generic-badge">Stock Adjustment</span>
-                        <span class="bag-meta">${b.jumlah_bag} bag tanpa identitas batch (hasil penyesuaian manual)</span>
-                        ${warnaRingkasanHtml(b.warna_ringkasan)}
-                        <span class="bag-kg">${Number(b.kg).toLocaleString('id-ID', {maximumFractionDigits:1})} Kg</span>
-                    </label>
-                `;
-            }
+            if (b.type === 'generic') return genericBlockHtml(b);
 
             return `
                 <label class="bag-item" style="cursor:pointer;">
@@ -597,6 +594,144 @@
                 </label>
             `;
         }).join('');
+
+        updateGenericSummary();
+    }
+
+    // ==================== STOCK ADJUSTMENT (AMBIL SEBAGIAN) ====================
+    // Checker mengisi jumlah bag per warna, lalu kg tiap bag. Angka terakhir
+    // yang diketik otomatis jadi desimal: 265 -> 26.5, 250 -> 25.0.
+    // 'tanpa' = bag tanpa data warna (dikirim sebagai warna null).
+    const SA_TANPA = 'tanpa';
+    const SA_MAX_DIGIT = 9; // 99999999.9 - mengikuti kapasitas kolom kg
+
+    function saLabel(key) {
+        return key === SA_TANPA ? 'Tanpa Warna' : WARNA_LABEL[key];
+    }
+
+    // Warna yang masih punya sisa: [{ key, sisa }]
+    function saGroups(b) {
+        const groups = WARNA_URUT.map(w => ({ key: w, sisa: Number(b.warna_ringkasan?.[w]?.bag || 0) }));
+        groups.push({ key: SA_TANPA, sisa: Number(b.tanpa_warna_bag || 0) });
+        return groups.filter(g => g.sisa > 0);
+    }
+
+    function getGenericBag() {
+        return currentBags.find(b => b.type === 'generic') || null;
+    }
+
+    function saTotalDiambil(b, kecuali = null) {
+        return saGroups(b).reduce((s, g) => s + (g.key === kecuali ? 0 : (b._jumlah[g.key] || 0)), 0);
+    }
+
+    // Batas ambil 1 warna: sisa warna itu, dan tidak melebihi sisa total.
+    function saMaks(b, group) {
+        return Math.max(0, Math.min(group.sisa, Number(b.jumlah_bag) - saTotalDiambil(b, group.key)));
+    }
+
+    // Daftar bag yang diambil, 1 elemen per bag: { key, no, digits }
+    function saPilihan(b) {
+        const hasil = [];
+        saGroups(b).forEach(g => {
+            for (let i = 0; i < (b._jumlah[g.key] || 0); i++) {
+                hasil.push({ key: g.key, no: i + 1, digits: b._digits[g.key]?.[i] ?? '' });
+            }
+        });
+        return hasil;
+    }
+
+    function digitsKeKg(digits) {
+        return Number(digits || 0) / 10;
+    }
+
+    function digitsKeTeks(digits) {
+        return digits ? digitsKeKg(digits).toFixed(1) : '';
+    }
+
+    function genericBlockHtml(b) {
+        return `
+            <div class="sa-block">
+                <div class="sa-head">
+                    <span class="bag-generic-badge">Stock Adjustment</span>
+                    <span class="bag-meta">Sisa <b>${b.jumlah_bag}</b> bag &middot; catatan ${Number(b.kg).toLocaleString('id-ID', {maximumFractionDigits:1})} Kg</span>
+                </div>
+                <div class="sa-hint">Isi jumlah bag yang diambil, lalu kg tiap bag. Ketik tanpa titik: 265 menjadi 26.5, dan 25 kg bulat diketik 250.</div>
+
+                ${saGroups(b).map(g => `
+                    <div class="sa-warna">
+                        <div class="sa-warna-head">
+                            ${g.key === SA_TANPA ? '<span class="warna-badge">Tanpa Warna</span>' : warnaBadge(g.key)}
+                            <span class="bag-meta sa-sisa">Sisa ${g.sisa} bag</span>
+                            <span class="sa-ambil">Ambil
+                                <input type="text" inputmode="numeric" autocomplete="off" class="form-control" id="saJumlah-${g.key}"
+                                    placeholder="0" value="${b._jumlah[g.key] || ''}"
+                                    oninput="updateGenericJumlah('${g.key}', this)">
+                            </span>
+                        </div>
+                        <div class="sa-kg-grid" id="saKg-${g.key}">${saKgInputsHtml(b, g.key)}</div>
+                    </div>
+                `).join('')}
+
+                <div class="sa-total">Diambil: <b id="saTotalBag">0</b> bag &middot; <b id="saTotalKg">0.0</b> Kg</div>
+            </div>
+        `;
+    }
+
+    function saKgInputsHtml(b, key) {
+        return Array.from({ length: b._jumlah[key] || 0 }, (_, i) => `
+            <div>
+                <label for="saKgIn-${key}-${i}">${saLabel(key)} - Bag ${i + 1}</label>
+                <input type="text" inputmode="numeric" autocomplete="off" class="form-control" id="saKgIn-${key}-${i}"
+                    placeholder="0.0" value="${digitsKeTeks(b._digits[key]?.[i])}"
+                    oninput="updateGenericKg('${key}', ${i}, this)">
+            </div>
+        `).join('');
+    }
+
+    // Hanya kolom kg warna ini yang dirender ulang, supaya fokus tidak hilang.
+    // Angka kg yang sudah diketik tetap disimpan walau jumlahnya diubah.
+    function updateGenericJumlah(key, input) {
+        const b = getGenericBag();
+        const group = b && saGroups(b).find(g => g.key === key);
+        if (!group) return;
+
+        const teks = input.value.replace(/\D/g, '');
+        const n = Math.min(Number(teks || 0), saMaks(b, group));
+
+        b._jumlah[key] = n;
+        input.value = teks === '' ? '' : String(n);
+
+        document.getElementById(`saKg-${key}`).innerHTML = saKgInputsHtml(b, key);
+        updateGenericSummary();
+    }
+
+    function updateGenericKg(key, index, input) {
+        const b = getGenericBag();
+        if (!b) return;
+
+        const digits = input.value.replace(/\D/g, '').replace(/^0+/, '').slice(0, SA_MAX_DIGIT);
+
+        if (!b._digits[key]) b._digits[key] = [];
+        b._digits[key][index] = digits;
+
+        input.value = digitsKeTeks(digits);
+        input.setSelectionRange(input.value.length, input.value.length); // kursor selalu di akhir
+        input.classList.remove('sa-invalid');
+
+        updateGenericSummary();
+    }
+
+    function updateGenericSummary() {
+        const b = getGenericBag();
+        const elBag = document.getElementById('saTotalBag');
+        if (!b || !elBag) return;
+
+        const pilihan = saPilihan(b);
+        // Dijumlahkan dalam satuan 0.1 kg supaya tidak ada error pembulatan.
+        const totalDigit = pilihan.reduce((s, p) => s + Number(p.digits || 0), 0);
+
+        elBag.innerText = pilihan.length.toLocaleString('id-ID');
+        document.getElementById('saTotalKg').innerText = (totalDigit / 10).toFixed(1);
     }
 
     function toggleBag(key, checked) {
@@ -604,8 +739,22 @@
         if (bag) bag._checked = checked;
     }
 
+    // Bag batch dicentang semua; untuk Stock Adjustment jumlah diisi penuh,
+    // kg-nya tetap harus diketik manual.
     function okAllBags() {
-        currentBags.forEach(b => b._checked = true);
+        currentBags.forEach(b => {
+            if (b.type !== 'generic') {
+                b._checked = true;
+                return;
+            }
+
+            let sisaTotal = Number(b.jumlah_bag);
+            saGroups(b).forEach(g => {
+                const n = Math.min(g.sisa, sisaTotal);
+                b._jumlah[g.key] = n;
+                sisaTotal -= n;
+            });
+        });
         renderBagList();
     }
 
@@ -613,14 +762,32 @@
     function addCellToDo() {
         if (!currentCell) return;
 
-        const checked = currentBags.filter(b => b._checked);
-        if (checked.length === 0) {
-            Swal.fire({ title: 'Belum ada bag dicentang', text: 'Centang minimal 1 bag atau klik OK ALL.', icon: 'warning' });
+        const checked = currentBags.filter(b => b.type !== 'generic' && b._checked);
+        const generic = getGenericBag();
+        const pilihanSa = generic ? saPilihan(generic) : [];
+
+        if (checked.length + pilihanSa.length === 0) {
+            Swal.fire({ title: 'Belum ada bag dipilih', text: 'Centang bag, isi jumlah Stock Adjustment yang diambil, atau klik OK ALL.', icon: 'warning' });
             return;
         }
 
-        const totalBag = checked.reduce((sum, b) => sum + (b.type === 'generic' ? b.jumlah_bag : 1), 0);
-        const totalKg = checked.reduce((sum, b) => sum + Number(b.kg), 0);
+        // Semua kg Stock Adjustment wajib diisi (lebih dari 0)
+        const kosong = pilihanSa.filter(p => Number(p.digits || 0) <= 0);
+        if (kosong.length > 0) {
+            kosong.forEach(p => document.getElementById(`saKgIn-${p.key}-${p.no - 1}`)?.classList.add('sa-invalid'));
+            Swal.fire({
+                title: 'Kg belum lengkap',
+                text: `${kosong.length} bag Stock Adjustment belum diisi kg-nya, mulai dari ${saLabel(kosong[0].key)} - Bag ${kosong[0].no}.`,
+                icon: 'warning',
+            });
+            return;
+        }
+
+        const totalBag = checked.length + pilihanSa.length;
+        const totalKg = Math.round((
+            checked.reduce((sum, b) => sum + Number(b.kg), 0)
+            + pilihanSa.reduce((sum, p) => sum + digitsKeKg(p.digits), 0)
+        ) * 100) / 100;
 
         // REVISI 2: simpan produk cell ini (dari cache dropdown) untuk daftar produk di Data Tir
         const opt = cellOptionsCache.find(c => c.id === currentCell.id);
@@ -630,10 +797,15 @@
             kodeCell: currentCell.kodeCell,
             produkId: opt?.produkId ?? null,
             produkNama: opt?.produkNama ?? null,
-            bags: checked.map(b => b.type === 'generic'
-                ? { type: 'generic' }
-                : { type: 'batch', batch_id: b.batch_id, nomor_bag: b.nomor_bag }
-            ),
+            // 1 elemen = 1 bag. Stock Adjustment membawa warna & kg manual.
+            bags: [
+                ...checked.map(b => ({ type: 'batch', batch_id: b.batch_id, nomor_bag: b.nomor_bag })),
+                ...pilihanSa.map(p => ({
+                    type: 'generic',
+                    warna: p.key === SA_TANPA ? null : p.key,
+                    kg: digitsKeKg(p.digits),
+                })),
+            ],
             totalBag,
             totalKg,
         });
@@ -681,6 +853,22 @@
         lakukan();
     }
 
+    // Rincian kg manual per warna, supaya bisa dicek lagi sebelum disimpan.
+    function doSaDetailHtml(cell) {
+        const perWarna = new Map();
+        cell.bags.filter(b => b.type === 'generic').forEach(b => {
+            const key = b.warna ?? SA_TANPA;
+            if (!perWarna.has(key)) perWarna.set(key, []);
+            perWarna.get(key).push(b.kg.toFixed(1));
+        });
+
+        if (perWarna.size === 0) return '';
+
+        return `<div class="do-sa-detail">${Array.from(perWarna, ([key, list]) =>
+            `Stock Adj. ${saLabel(key)}: ${list.join(' &middot; ')} Kg`
+        ).join('<br>')}</div>`;
+    }
+
     function renderDoCellTable() {
         const tbody = document.getElementById('doCellTableBody');
 
@@ -689,7 +877,7 @@
         } else {
             tbody.innerHTML = doCells.map((c, idx) => `
                 <tr>
-                    <td><span class="bag-chip">${c.kodeCell}</span></td>
+                    <td><span class="bag-chip">${c.kodeCell}</span>${doSaDetailHtml(c)}</td>
                     <td class="num">${c.totalBag}</td>
                     <td class="num">${c.totalKg.toLocaleString('id-ID', {maximumFractionDigits:1})}</td>
                     <td>

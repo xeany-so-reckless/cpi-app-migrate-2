@@ -88,6 +88,13 @@
         .detail-cell-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 0.82rem; }
         .bag-row { display: flex; gap: 10px; padding: 5px 0; font-size: 0.78rem; color: var(--muted); border-top: 1px dashed var(--line); }
         .bag-row:first-of-type { border-top: none; }
+        /* Warna karung bag Stock Adjustment - selalu ada teks, bukan cuma warna */
+        .warna-tag { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; font-weight: 700; color: var(--text); }
+        .warna-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+        .warna-merah  .warna-dot { background: #dc2626; }
+        .warna-biru   .warna-dot { background: #2563eb; }
+        .warna-hijau  .warna-dot { background: #16a34a; }
+        .warna-kuning .warna-dot { background: #eab308; }
         .tir-summary { font-size: 0.8rem; color: var(--muted); margin-top: 10px; }
         .tir-summary-line { padding: 2px 0; }
         .detail-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
@@ -432,6 +439,14 @@
         return (detail.tirs || []).some(t => t.items && t.items.length > 0);
     }
 
+    const WARNA_LABEL = { merah: 'Merah', biru: 'Biru', hijau: 'Hijau', kuning: 'Kuning' };
+
+    // Warna hanya dikirim server untuk bag Stock Adjustment.
+    function warnaTag(warna) {
+        if (!WARNA_LABEL[warna]) return '';
+        return `<span class="warna-tag warna-${warna}"><i class="warna-dot"></i>${WARNA_LABEL[warna]}</span>`;
+    }
+
     function renderDetailInto(id, detail) {
         const container = document.getElementById(`detailInner-${id}`);
         if (!container) return;
@@ -445,7 +460,7 @@
                 ${c.bags.map(b => `
                     <div class="bag-row">
                         <span style="width:70px;">${b.nomorBag ? 'Bag #' + b.nomorBag : (b.keterangan || 'Stock Adj.')}</span>
-                        <span style="flex:1;">${b.kodeProduksi ?? '-'}</span>
+                        <span style="flex:1;">${b.kodeProduksi ?? '-'}${warnaTag(b.warna)}</span>
                         <span class="mono">${Number(b.kg).toLocaleString('id-ID', {maximumFractionDigits:1})} Kg</span>
                     </div>
                 `).join('')}
@@ -938,9 +953,6 @@
         const groups = new Map(); // urutan kemunculan = urutan saat muat
 
         detail.cells.forEach(c => {
-            const batchBagCount = c.bags.filter(b => b.nomorBag !== null && b.nomorBag !== undefined).length;
-            const genericCount = Math.max(0, Number(c.totalBag) - batchBagCount);
-
             c.bags.forEach(b => {
                 const isGeneric = b.nomorBag === null || b.nomorBag === undefined;
 
@@ -951,10 +963,8 @@
                 const key = (isGeneric && !b.namaProduk) ? '__generic__' : 'p:' + nama;
 
                 if (!groups.has(key)) groups.set(key, { nama, entries: [] });
-                groups.get(key).entries.push({
-                    kg: Number(b.kg),
-                    count: isGeneric ? (genericCount > 0 ? genericCount : 1) : 1,
-                });
+                // 1 baris = 1 bag, termasuk bag Stock Adjustment.
+                groups.get(key).entries.push({ kg: Number(b.kg), count: 1 });
             });
         });
 

@@ -679,7 +679,7 @@ class StockController extends Controller
 
         $spreadsheet = IOFactory::load($file->getRealPath());
         $sheet = $spreadsheet->getActiveSheet();
-        $rows = $sheet->toArray(null, true, true, true); // keyed A, B, C, ...
+        $rows = $sheet->toArray(null, true, false, true); // keyed A, B, C, ... (false = angka asli, bukan teks berformat)
 
         $rowKeys = array_keys($rows);
         $headerRowKey = array_shift($rowKeys);
