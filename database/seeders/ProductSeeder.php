@@ -53,6 +53,11 @@ class ProductSeeder extends Seeder
             ['90', 'Griller SL Size C Frozen',    20, 'kw1', 23],
             ['91', 'Griller SL Size D Frozen',    16, 'kw1', 24],
 
+            // BARU - Produk Frozen tambahan (kw1, TIDAK masuk jenis PO manapun:
+            // kode 96-97 sengaja tidak dipetakan di mapKodeProdukKeJenisPo()).
+            ['96', 'SBL Mitra Fz', 0, 'kw1', 25],
+            ['97', 'SBB Butterfly Size 2.6 Up', 0, 'kw1', 26],
+
             // === KW 2 (GRILLER) ===
             ['18', 'Yamiku Griller Frozen (0.3-0.4) Super SL', 40, 'kw2', 1],
             ['19', 'Yamiku Griller Frozen (0.4-0.5) Super SL', 40, 'kw2', 2],
