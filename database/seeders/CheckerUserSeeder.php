@@ -14,8 +14,9 @@ class CheckerUserSeeder extends Seeder
      * Password disimpan plain di sini cuma untuk referensi awal -
      * kolom `password` di tabel users otomatis di-hash lewat cast
      * 'hashed' di Model User, jadi aman langsung pakai Hash::make()
-     * di bawah (Eloquent cast akan hash ulang kalau perlu, tapi kita
-     * hash manual di sini supaya konsisten dengan updateOrCreate).
+     * di bawah (cast 'hashed' tidak akan hash ulang nilai yang sudah
+     * di-hash, tapi kita hash manual di sini supaya konsisten dengan
+     * updateOrCreate).
      */
     public function run(): void
     {
@@ -33,7 +34,7 @@ class CheckerUserSeeder extends Seeder
             ],
             [
                 'employee_code' => 'CWH02',
-                'name'          => 'RESNU WAHYU A.',
+                'name'          => 'AHMAD SYARIFUL ANAM',
                 'password'      => '5678',
             ],
             [
@@ -43,7 +44,7 @@ class CheckerUserSeeder extends Seeder
             ],
             [
                 'employee_code' => 'CWH04',
-                'name'          => 'AHMAD SYARIFUL ANAM',
+                'name'          => 'RESNU WAHYU A.',
                 'password'      => 'Efgh',
             ],
         ];
