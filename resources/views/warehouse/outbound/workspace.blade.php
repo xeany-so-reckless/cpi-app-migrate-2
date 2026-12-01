@@ -7,6 +7,8 @@
     <title>Outbound - CPI App Migrate</title>
     @include('partials.favicon')
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/tom-select@2.3.1/dist/css/tom-select.css">
+    <script src="https://cdn.jsdelivr.net/npm/tom-select@2.3.1/dist/js/tom-select.complete.min.js"></script>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@48,400,0,0" />
     <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
     <style>
@@ -203,6 +205,26 @@
             position: sticky; bottom: 0; background: var(--surface); border-top: 1px solid var(--line);
             padding: 16px 5%; display: flex; justify-content: flex-end; gap: 10px; margin: 0 -5%;
         }
+
+        /* Pencarian Kode Cell (Tom Select) */
+        .ts-wrapper.form-control { height: auto; padding: 0; border: none; box-shadow: none; background: transparent; }
+        .ts-wrapper .ts-control {
+            min-height: 46px; border-radius: 9px; border: 1px solid var(--line);
+            padding: 12px 34px 12px 13px; font-size: 0.9rem; color: var(--text); box-shadow: none;
+        }
+        .ts-wrapper.focus .ts-control { border-color: var(--amber); box-shadow: 0 0 0 3px var(--amber-soft); }
+        .ts-wrapper .ts-control input { font-size: 0.9rem; }
+        .ts-dropdown { font-size: 0.88rem; border-color: var(--line); z-index: 900; }
+        .ts-dropdown .option { padding: 10px 13px; }
+        .ts-dropdown .active { background: var(--amber-soft); color: var(--text); }
+        .cell-picker-row > div:first-child { min-width: 0; }
+        @media (max-width: 560px) {
+            .cell-picker-row { flex-direction: column; align-items: stretch; }
+        }
+
+        /* Cell di draft yang stocknya sudah berubah */
+        .do-masalah { font-size: 0.75rem; color: var(--danger); font-weight: 700; margin-top: 6px; line-height: 1.5; }
+        .do-cek { font-size: 0.75rem; color: var(--hazard); font-weight: 700; margin-top: 6px; }
     </style>
 </head>
 <body>
@@ -266,7 +288,7 @@
             <div class="cell-picker-row">
                 <div>
                     <label>Kode Cell</label>
-                    <select id="cellPicker" class="form-control" onchange="onCellPicked(this.value)">
+                    <select id="cellPicker" class="form-control">
                         <option value="">-- Pilih Kode Cell --</option>
                     </select>
                 </div>
@@ -419,6 +441,7 @@
 
     function setActiveTab(tab) {
         activeTab = tab;
+        tulisStorage('tab', tab);
 
         document.getElementById('panelFrozen').style.display = tab === 'frozen' ? 'block' : 'none';
         document.getElementById('panelFresh').style.display = tab === 'fresh' ? 'block' : 'none';
@@ -443,6 +466,14 @@
     let freshItems = []; // hasil getPoItems() untuk No PO yang sedang dipilih
     let freshPoOptionsCache = [];
 
+    // Tanggal hari ini menurut waktu perangkat. Tidak memakai toISOString()
+    // karena itu UTC: sebelum jam 07.00 WIB hasilnya tanggal kemarin.
+    function hariIni() {
+        const d = new Date();
+        const dua = n => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${dua(d.getMonth() + 1)}-${dua(d.getDate())}`;
+    }
+
     async function apiFetch(url, options = {}) {
         const response = await fetch(url, {
             ...options,
@@ -453,9 +484,15 @@
                 ...(options.headers || {}),
             },
         });
-        const data = await response.json().catch(() => ({}));
+        const data = await response.json().catch(() => null);
         if (!response.ok) {
-            throw new Error(data.message || 'Terjadi kesalahan pada server.');
+            const error = new Error(data?.message || 'Terjadi kesalahan pada server.');
+            error.status = response.status;
+            throw error;
+        }
+        // Status OK tapi bukan JSON = hasilnya tidak bisa dipastikan
+        if (data === null) {
+            throw new Error('Balasan server tidak bisa dibaca.');
         }
         return data;
     }
@@ -483,50 +520,123 @@
     }
 
     // ==================== LOAD DROPDOWN CELL (FROZEN) ====================
-    async function loadCellOptions() {
+    // Dropdown Kode Cell bisa diketik (cari kode cell atau nama produk).
+    // Kalau CDN Tom Select gagal dimuat, otomatis jadi dropdown biasa.
+    let cellSelect = null;      // instance Tom Select
+    let cellLoadSeq = 0;        // supaya balasan request lama diabaikan
+    let cellDetailSeq = 0;
+
+    function initCellPicker() {
+        const el = document.getElementById('cellPicker');
+
+        if (!window.TomSelect) {
+            el.addEventListener('change', () => onCellPicked(el.value));
+            return;
+        }
+
+        cellSelect = new TomSelect(el, {
+            maxOptions: null, // tampilkan semua cell, bukan hanya 50 pertama
+            allowEmptyOption: false,
+            placeholder: 'Ketik kode cell / nama produk...',
+            searchField: ['text'],
+            sortField: [{ field: '$score' }, { field: '$order' }],
+            selectOnTab: true,
+            render: {
+                no_results: () => '<div class="no-results" style="padding:10px 13px;">Cell tidak ditemukan.</div>',
+            },
+            onChange: value => onCellPicked(value),
+        });
+    }
+
+    function setCellPickerOptions(items, placeholder) {
+        if (cellSelect) {
+            cellSelect.clear(true);
+            cellSelect.clearOptions();
+            cellSelect.addOptions(items);
+            cellSelect.settings.placeholder = placeholder;
+            cellSelect.inputState();
+            cellSelect.control_input.setAttribute('placeholder', placeholder);
+            cellSelect.refreshOptions(false);
+            return;
+        }
+
         const select = document.getElementById('cellPicker');
-        select.innerHTML = `<option value="">-- Memuat daftar cell... --</option>`;
+        select.innerHTML = `<option value="">${escHtml(placeholder)}</option>` + items.map(i =>
+            `<option value="${i.value}">${escHtml(i.text)}</option>`
+        ).join('');
+    }
+
+    function setCellPickerValue(value) {
+        if (cellSelect) cellSelect.setValue(value, true); // true = tidak memicu onChange
+        else document.getElementById('cellPicker').value = value;
+    }
+
+    async function loadCellOptions() {
+        const seq = ++cellLoadSeq;
+        setCellPickerOptions([], 'Memuat daftar cell...');
         try {
             const list = await apiFetch('{{ route("warehouse.outbound.cells") }}');
+            if (seq !== cellLoadSeq) return true;
             cellOptionsCache = list;
 
             const dipakai = new Set(doCells.map(c => c.cellId));
             const tersedia = list.filter(c => !dipakai.has(c.id));
 
-            if (tersedia.length === 0) {
-                select.innerHTML = `<option value="">-- Tidak ada cell tersedia --</option>`;
-                return;
-            }
+            setCellPickerOptions(
+                tersedia.map(c => ({
+                    value: String(c.id),
+                    text: `${c.kodeCell} · ${c.produkNama ?? 'Stock Adjustment'} (${c.stockBag} Bag / ${c.stockKg} Kg)`,
+                })),
+                tersedia.length === 0 ? 'Tidak ada cell tersedia' : 'Ketik kode cell / nama produk...'
+            );
 
-            select.innerHTML = `<option value="">-- Pilih Kode Cell --</option>` + tersedia.map(c =>
-                `<option value="${c.id}">${c.kodeCell} · ${c.produkNama ?? 'Stock Adjustment'} (${c.stockBag} Bag / ${c.stockKg} Kg)</option>`
-            ).join('');
+            // Cell yang sedang dibuka tetap terpilih setelah daftar dimuat ulang
+            if (currentCell) setCellPickerValue(String(currentCell.id));
+            return true;
         } catch (err) {
-            select.innerHTML = `<option value="">Gagal memuat: ${err.message}</option>`;
+            if (seq === cellLoadSeq) setCellPickerOptions([], `Gagal memuat: ${err.message}`);
+            return false;
         }
     }
 
     // ==================== KLIK / PILIH 1 CELL -> TAMPILKAN ISI (FROZEN) ====================
+    // Mengembalikan true kalau isi cell berhasil ditampilkan.
     async function onCellPicked(cellId) {
+        const seq = ++cellDetailSeq;
         const panel = document.getElementById('cellDetailPanel');
         const container = document.getElementById('bagListContainer');
 
+        currentCell = null;
+        currentBags = [];
+
+        // Pilihan draft yang belum terpasang hanya berlaku untuk cell yang sama
+        if (!cellId || (tertundaCell && tertundaCell.cellId !== Number(cellId))) tertundaCell = null;
+
         if (!cellId) {
             panel.style.display = 'none';
-            currentCell = null;
-            currentBags = [];
-            return;
+            saveDraft('frozen');
+            return false;
         }
 
         panel.style.display = 'block';
+        document.getElementById('detailKodeCell').innerText = '';
+        document.getElementById('detailProdukNama').innerText = '';
         container.innerHTML = `<div class="bag-empty">Memuat isi cell...</div>`;
 
         try {
             const res = await apiFetch(`{{ url('warehouse/outbound/cells') }}/${cellId}`);
+            if (seq !== cellDetailSeq) return false;
+
             currentCell = res.cell;
             // _jumlah & _digits hanya dipakai baris Stock Adjustment:
             // jumlah bag yang diambil per warna, dan angka kg yang diketik per bag.
             currentBags = sortBags(res.bags.map(b => ({ ...b, _key: bagKey(b), _checked: false, _jumlah: {}, _digits: {} })));
+
+            if (tertundaCell) {
+                const berubah = pasangPilihanCell(tertundaCell);
+                tertundaCell = null;
+                if (berubah) catatanPulih.push(`Pilihan bag di Cell ${currentCell.kodeCell} (belum ditambahkan ke DO) berubah karena stock berubah. Cek lagi.`);
+            }
 
             document.getElementById('detailKodeCell').innerText = currentCell.kodeCell;
 
@@ -535,8 +645,13 @@
             document.getElementById('detailProdukNama').innerText = opt ? (opt.produkNama ?? 'Stock Adjustment') : '';
 
             renderBagList();
+            saveDraft('frozen');
+            return true;
         } catch (err) {
-            container.innerHTML = `<div class="bag-empty">Gagal memuat isi cell: ${err.message}</div>`;
+            if (seq !== cellDetailSeq) return false;
+            container.innerHTML = `<div class="bag-empty">Gagal memuat isi cell: ${escHtml(err.message)}. Pilih cell ini lagi.</div>`;
+            setCellPickerValue(''); // supaya cell yang sama bisa dipilih ulang
+            return false;
         }
     }
 
@@ -811,7 +926,7 @@
         });
 
         // Reset panel & dropdown
-        document.getElementById('cellPicker').value = '';
+        setCellPickerValue('');
         document.getElementById('cellDetailPanel').style.display = 'none';
         currentCell = null;
         currentBags = [];
@@ -819,6 +934,7 @@
         renderDoCellTable();
         renderTirList(); // daftar produk di Data Tir ikut diperbarui
         loadCellOptions(); // cell yang baru ditambahkan hilang dari pilihan
+        saveDraft('frozen');
     }
 
     function removeCellFromDo(index) {
@@ -834,6 +950,7 @@
             renderDoCellTable();
             renderTirList();
             loadCellOptions();
+            saveDraft('frozen');
         };
 
         if (punyaIsiTir) {
@@ -869,6 +986,13 @@
         ).join('<br>')}</div>`;
     }
 
+    // Hasil pengecekan stock setelah draft dipulihkan
+    function doStatusHtml(cell) {
+        if (cell.masalah) return `<div class="do-masalah">${escHtml(cell.masalah)} Hapus Cell ini, lalu tambahkan lagi.</div>`;
+        if (cell.belumDicek) return `<div class="do-cek">Stock belum bisa dicek. Akan dicek lagi oleh server saat disimpan.</div>`;
+        return '';
+    }
+
     function renderDoCellTable() {
         const tbody = document.getElementById('doCellTableBody');
 
@@ -877,7 +1001,7 @@
         } else {
             tbody.innerHTML = doCells.map((c, idx) => `
                 <tr>
-                    <td><span class="bag-chip">${c.kodeCell}</span>${doSaDetailHtml(c)}</td>
+                    <td><span class="bag-chip">${c.kodeCell}</span>${doSaDetailHtml(c)}${doStatusHtml(c)}</td>
                     <td class="num">${c.totalBag}</td>
                     <td class="num">${c.totalKg.toLocaleString('id-ID', {maximumFractionDigits:1})}</td>
                     <td>
@@ -1183,26 +1307,21 @@
             return;
         }
 
-        const btn = document.getElementById('btnSave');
-        btn.disabled = true;
-
-        try {
-            const res = await apiFetch('{{ route("warehouse.outbound.store") }}', {
-                method: 'POST',
-                body: JSON.stringify(payload),
+        const bermasalah = doCells.filter(c => c.masalah);
+        if (bermasalah.length > 0) {
+            Swal.fire({
+                title: 'Stock sudah berubah',
+                text: `Cek Cell ${bermasalah.map(c => c.kodeCell).join(', ')} di daftar "Cell dalam DO Ini". Hapus, lalu tambahkan lagi.`,
+                icon: 'warning',
             });
-
-            await Swal.fire({ title: 'Berhasil!', text: res.message, icon: 'success' });
-            resetFrozenForm();
-        } catch (err) {
-            Swal.fire({ title: 'Gagal Menyimpan', text: err.message, icon: 'error' });
-        } finally {
-            btn.disabled = false;
+            return;
         }
+
+        await kirimDenganDraft('frozen', '{{ route("warehouse.outbound.store") }}', payload, resetFrozenForm);
     }
 
     function resetFrozenForm() {
-        document.getElementById('f_tanggal').value = new Date().toISOString().split('T')[0];
+        document.getElementById('f_tanggal').value = hariIni();
         document.getElementById('f_no_do').value = '';
         document.getElementById('f_nama_customer').value = '';
         document.getElementById('f_jam_muat').value = '';
@@ -1212,6 +1331,10 @@
         tirRows = [];
         currentCell = null;
         currentBags = [];
+        tertundaCell = null;
+        cellDetailSeq++; // abaikan isi cell yang masih dimuat
+        statusKirim.frozen = null;
+        hapusDraft('frozen');
         document.getElementById('cellDetailPanel').style.display = 'none';
         renderDoCellTable();
         renderTirList();
@@ -1230,27 +1353,37 @@
 
             if (list.length === 0) {
                 select.innerHTML = `<option value="">-- Tidak ada No PO tersedia --</option>`;
-                return;
+                return true;
             }
 
             select.innerHTML = `<option value="">-- Pilih No PO --</option>` + list.map(p =>
                 `<option value="${p.noPo}">${p.noPo} (${p.jumlahItem} item / ${p.totalQty} Qty)</option>`
             ).join('');
+            return true;
         } catch (err) {
             select.innerHTML = `<option value="">Gagal memuat: ${err.message}</option>`;
+            return false;
         }
     }
 
     // ==================== PILIH 1 NO PO -> TAMPILKAN CHECKLIST ITEM (FRESH) ====================
+    let freshSeq = 0;
+
     async function onFreshPoPicked(noPo) {
+        const seq = ++freshSeq;
         const itemPanel = document.getElementById('freshItemPanel');
         const emptyState = document.getElementById('freshItemEmptyState');
         const container = document.getElementById('freshItemListContainer');
 
+        freshItems = [];
+        updateFreshItemTotal();
+
+        if (!noPo || (tertundaFresh && tertundaFresh.noPo !== noPo)) tertundaFresh = null;
+
         if (!noPo) {
             itemPanel.style.display = 'none';
             emptyState.style.display = 'block';
-            freshItems = [];
+            saveDraft('fresh');
             return;
         }
 
@@ -1260,10 +1393,28 @@
 
         try {
             const res = await apiFetch(`{{ url('warehouse/outbound/fresh/purchase-orders') }}/${encodeURIComponent(noPo)}/items`);
+            if (seq !== freshSeq) return;
+
             freshItems = res.items.map(i => ({ ...i, _checked: false, _keterangan: '' }));
+
+            if (tertundaFresh) {
+                let hilang = 0;
+                tertundaFresh.items.forEach(saved => {
+                    const item = freshItems.find(i => i.id === saved.id);
+                    if (!item) { hilang++; return; }
+                    item._checked = saved.checked;
+                    item._keterangan = saved.keterangan;
+                });
+                tertundaFresh = null;
+                if (hilang > 0) catatanPulih.push(`${hilang} item Fresh di draft sudah tidak tersedia.`);
+            }
+
             renderFreshItemList();
+            saveDraft('fresh');
         } catch (err) {
-            container.innerHTML = `<div class="bag-empty">Gagal memuat item: ${err.message}</div>`;
+            if (seq !== freshSeq) return;
+            container.innerHTML = `<div class="bag-empty">Gagal memuat item: ${escHtml(err.message)}</div>`;
+            if (tertundaFresh) catatanPulih.push('Item Fresh belum bisa dimuat. Draft masih tersimpan, refresh halaman untuk mencoba lagi.');
         }
     }
 
@@ -1284,7 +1435,7 @@
                 <span class="bag-kg">${Number(item.qty).toLocaleString('id-ID', {maximumFractionDigits:2})} Qty</span>
                 <input type="text" class="form-control" style="max-width:200px; height:36px; margin-left:8px;"
                     placeholder="Keterangan (opsional)"
-                    value="${item._keterangan}"
+                    value="${escHtml(item._keterangan)}"
                     onclick="event.stopPropagation()"
                     oninput="updateFreshItemKeterangan(${item.id}, this.value)">
             </div>
@@ -1343,35 +1494,396 @@
             return;
         }
 
-        const btn = document.getElementById('btnSave');
-        btn.disabled = true;
-
-        try {
-            const res = await apiFetch('{{ route("warehouse.outbound.fresh.store") }}', {
-                method: 'POST',
-                body: JSON.stringify(payload),
-            });
-
-            await Swal.fire({ title: 'Berhasil!', text: res.message, icon: 'success' });
-            resetFreshForm();
-        } catch (err) {
-            Swal.fire({ title: 'Gagal Menyimpan', text: err.message, icon: 'error' });
-        } finally {
-            btn.disabled = false;
-        }
+        await kirimDenganDraft('fresh', '{{ route("warehouse.outbound.fresh.store") }}', payload, resetFreshForm);
     }
 
     function resetFreshForm() {
-        document.getElementById('fr_tanggal').value = new Date().toISOString().split('T')[0];
+        document.getElementById('fr_tanggal').value = hariIni();
         document.getElementById('fr_no_po').value = '';
         document.getElementById('fr_nama_customer').value = '';
         document.getElementById('fr_jam_muat').value = '';
         document.getElementById('fr_no_pol').value = '';
         document.getElementById('fr_nama_driver').value = '';
         freshItems = [];
+        tertundaFresh = null;
+        freshSeq++;
+        statusKirim.fresh = null;
+        hapusDraft('fresh');
         document.getElementById('freshItemPanel').style.display = 'none';
         document.getElementById('freshItemEmptyState').style.display = 'block';
         loadFreshPoOptions();
+    }
+
+    // ==================== DRAFT OTOMATIS ====================
+    // Isian disimpan di localStorage perangkat ini, dipisah per user dan per
+    // tab (Frozen / Fresh), supaya tidak hilang saat halaman ter-refresh.
+    // Draft TIDAK mem-booking stock - validasi akhir tetap di server.
+    const DRAFT_PREFIX = 'outbound_draft_v1_{{ $currentUser->id }}_';
+    const FIELD_DRAFT = {
+        frozen: ['f_tanggal', 'f_no_do', 'f_nama_customer', 'f_jam_muat', 'f_no_pol', 'f_nama_driver'],
+        fresh: ['fr_tanggal', 'fr_nama_customer', 'fr_jam_muat', 'fr_no_pol', 'fr_nama_driver'],
+    };
+
+    let draftSiap = false;      // autosave baru jalan setelah draft lama dipulihkan/dibuang
+    let tertundaCell = null;    // pilihan di cell terbuka yang belum terpasang
+    let tertundaFresh = null;   // No PO + centang yang belum terpasang
+    let catatanPulih = [];      // pemberitahuan setelah pemulihan
+    let sedangKirim = false;
+    // Terisi (waktu kirim) selama hasil simpan belum pasti
+    const statusKirim = { frozen: null, fresh: null };
+
+    function bacaStorage(key) {
+        try { return JSON.parse(localStorage.getItem(DRAFT_PREFIX + key)); } catch (e) { return null; }
+    }
+
+    function tulisStorage(key, value) {
+        try { localStorage.setItem(DRAFT_PREFIX + key, JSON.stringify(value)); } catch (e) { console.warn('Draft gagal disimpan', e); }
+    }
+
+    function hapusDraft(tab) {
+        try { localStorage.removeItem(DRAFT_PREFIX + tab); } catch (e) { /* abaikan */ }
+    }
+
+    // Pilihan di cell yang sedang dibuka (belum diklik "Tambahkan Cell Ini ke DO")
+    function ambilPilihanCell() {
+        if (!currentCell) return tertundaCell;
+
+        const bags = currentBags
+            .filter(b => b._checked || Object.values(b._jumlah).some(n => n > 0) || Object.keys(b._digits).length > 0)
+            .map(b => ({ key: b._key, checked: b._checked, jumlah: b._jumlah, digits: b._digits }));
+
+        return { cellId: currentCell.id, bags };
+    }
+
+    // Pasang pilihan draft ke isi cell terbaru. true = ada yang tidak bisa dipulihkan.
+    function pasangPilihanCell(saved) {
+        let berubah = false;
+
+        saved.bags.forEach(s => {
+            const b = currentBags.find(x => x._key === s.key);
+            if (!b) {
+                if (s.checked || Object.values(s.jumlah || {}).some(n => n > 0)) berubah = true;
+                return;
+            }
+
+            if (b.type !== 'generic') {
+                b._checked = s.checked;
+                return;
+            }
+
+            b._digits = s.digits || {};
+            let sisaTotal = Number(b.jumlah_bag);
+            const groups = saGroups(b);
+            Object.entries(s.jumlah || {}).forEach(([key, jumlah]) => {
+                const group = groups.find(g => g.key === key);
+                const n = Math.min(jumlah, group ? group.sisa : 0, sisaTotal);
+                if (n < jumlah) berubah = true;
+                b._jumlah[key] = n;
+                sisaTotal -= n;
+            });
+        });
+
+        return berubah;
+    }
+
+    function ambilData(tab) {
+        const fields = {};
+        FIELD_DRAFT[tab].forEach(id => { fields[id] = document.getElementById(id).value; });
+
+        if (tab === 'frozen') {
+            return {
+                fields,
+                doCells: doCells.map(({ masalah, belumDicek, ...c }) => c),
+                tirRows,
+                cellTerbuka: ambilPilihanCell(),
+            };
+        }
+
+        return {
+            fields,
+            noPo: tertundaFresh ? tertundaFresh.noPo : document.getElementById('fr_no_po').value,
+            items: tertundaFresh ? tertundaFresh.items : freshItems
+                .filter(i => i._checked || i._keterangan)
+                .map(i => ({ id: i.id, checked: i._checked, keterangan: i._keterangan })),
+        };
+    }
+
+    // Tanggal bawaan saja tidak dihitung sebagai isian
+    function adaIsi(tab, data) {
+        const adaField = Object.entries(data.fields).some(([id, v]) => !id.endsWith('tanggal') && v !== '');
+        if (adaField) return true;
+
+        return tab === 'frozen'
+            ? data.doCells.length > 0 || data.tirRows.length > 0 || !!data.cellTerbuka
+            : !!data.noPo;
+    }
+
+    function saveDraft(tab) {
+        if (!draftSiap) return;
+
+        const data = ambilData(tab);
+        if (!adaIsi(tab, data)) {
+            statusKirim[tab] = null;
+            hapusDraft(tab);
+            return;
+        }
+
+        const lama = bacaStorage(tab);
+        // Waktu draft hanya diperbarui kalau isinya benar-benar berubah
+        if (lama && lama.pending === statusKirim[tab] && JSON.stringify(lama.data) === JSON.stringify(data)) return;
+
+        tulisStorage(tab, { savedAt: Date.now(), pending: statusKirim[tab], data });
+    }
+
+    function initAutoSave() {
+        // Setiap ketikan, perubahan, dan klik tombol -> simpan tab aktif.
+        // setTimeout supaya handler aslinya selesai dulu.
+        ['input', 'change', 'click'].forEach(jenis => {
+            document.addEventListener(jenis, () => {
+                const tab = activeTab;
+                setTimeout(() => saveDraft(tab), 0);
+            });
+        });
+    }
+
+    function formatWaktu(ms) {
+        return new Date(ms).toLocaleString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    }
+
+    const PESAN_PENDING = 'Data ini mungkin sudah tersimpan. Cek dulu sebelum menyimpan lagi.';
+
+    function linkRiwayat(tab) {
+        return tab === 'frozen'
+            ? '<br><a href="{{ route('warehouse.outbound.history') }}" target="_blank" rel="noopener">Buka Riwayat (tab baru)</a>'
+            : '';
+    }
+
+    // ==================== PULIHKAN DRAFT ====================
+    function isiField(fields) {
+        Object.entries(fields).forEach(([id, v]) => {
+            const el = document.getElementById(id);
+            if (el) el.value = v;
+        });
+    }
+
+    // Cocokkan 1 Cell di draft dengan stock terbaru
+    async function cekStockCell(cell, daftarBerhasil) {
+        cell.masalah = null;
+        cell.belumDicek = false;
+
+        if (!daftarBerhasil) { cell.belumDicek = true; return; }
+
+        const opt = cellOptionsCache.find(c => c.id === cell.cellId);
+        if (!opt) { cell.masalah = 'Cell ini sudah tidak punya stock yang bisa dikeluarkan.'; return; }
+        if ((opt.produkId ?? null) !== (cell.produkId ?? null)) { cell.masalah = 'Produk di Cell ini sudah berganti.'; return; }
+
+        try {
+            const res = await apiFetch(`{{ url('warehouse/outbound/cells') }}/${cell.cellId}`);
+            const tersedia = new Set(res.bags.map(bagKey));
+            const batchHilang = cell.bags.some(b => b.type === 'batch' && !tersedia.has(bagKey(b)));
+
+            const diminta = cell.bags.filter(b => b.type === 'generic');
+            let generikKurang = false;
+
+            if (diminta.length > 0) {
+                const stock = res.bags.find(b => b.type === 'generic');
+                const sisa = {};
+                if (stock) saGroups(stock).forEach(g => { sisa[g.key] = g.sisa; });
+
+                generikKurang = !stock
+                    || diminta.length > Number(stock.jumlah_bag)
+                    || diminta.some(b => {
+                        const key = b.warna ?? SA_TANPA;
+                        sisa[key] = (sisa[key] || 0) - 1;
+                        return sisa[key] < 0;
+                    });
+            }
+
+            if (batchHilang || generikKurang) cell.masalah = 'Ada bag yang sudah tidak tersedia.';
+        } catch (err) {
+            cell.belumDicek = true;
+        }
+    }
+
+    async function pulihkanFrozen(draft) {
+        if (!draft) {
+            await loadCellOptions();
+            return;
+        }
+
+        const data = draft.data;
+        statusKirim.frozen = draft.pending || null;
+        isiField(data.fields);
+        doCells = data.doCells || [];
+        tirRows = data.tirRows || [];
+        tertundaCell = data.cellTerbuka || null;
+        renderDoCellTable();
+        renderTirList();
+
+        // Daftar cell harus selesai dimuat dulu (dipakai untuk nama produk)
+        const berhasil = await loadCellOptions();
+        await Promise.all(doCells.map(c => cekStockCell(c, berhasil)));
+        renderDoCellTable();
+
+        if (doCells.some(c => c.masalah)) catatanPulih.push('Ada Cell di DO yang stocknya sudah berubah (tulisan merah di daftar Cell).');
+        if (!berhasil) catatanPulih.push('Daftar cell gagal dimuat, stock belum bisa dicek.');
+
+        if (tertundaCell && berhasil) {
+            const id = tertundaCell.cellId;
+            if (cellOptionsCache.some(c => c.id === id)) {
+                setCellPickerValue(String(id));
+                if (!await onCellPicked(String(id))) catatanPulih.push('Isi cell yang sedang dibuka gagal dimuat. Pilih cell itu lagi.');
+            } else {
+                tertundaCell = null;
+                catatanPulih.push('Cell yang sedang dibuka sudah tidak punya stock.');
+            }
+        }
+    }
+
+    async function pulihkanFresh(draft) {
+        const berhasil = await loadFreshPoOptions();
+        if (!draft) return;
+
+        const data = draft.data;
+        statusKirim.fresh = draft.pending || null;
+        isiField(data.fields);
+        if (!data.noPo) return;
+
+        tertundaFresh = { noPo: data.noPo, items: data.items || [] };
+
+        if (!berhasil) {
+            catatanPulih.push('Daftar No PO gagal dimuat. Draft Fresh masih tersimpan, refresh halaman untuk mencoba lagi.');
+        } else if (!freshPoOptionsCache.some(p => String(p.noPo) === data.noPo)) {
+            tertundaFresh = null;
+            catatanPulih.push(`No PO ${data.noPo} sudah tidak tersedia.`);
+        } else {
+            document.getElementById('fr_no_po').value = data.noPo;
+            await onFreshPoPicked(data.noPo);
+        }
+    }
+
+    async function mulaiHalaman() {
+        const btnSave = document.getElementById('btnSave');
+        btnSave.disabled = true;
+
+        let draft = { frozen: bacaStorage('frozen'), fresh: bacaStorage('fresh') };
+        const tabTerakhir = bacaStorage('tab');
+
+        if (draft.frozen || draft.fresh) {
+            const baris = ['frozen', 'fresh'].filter(t => draft[t]).map(t =>
+                `<div><b>${t === 'frozen' ? 'Frozen' : 'Fresh'}</b>: ${formatWaktu(draft[t].savedAt)}</div>`
+            ).join('');
+
+            const hasil = await Swal.fire({
+                title: 'Ada draft yang belum disimpan',
+                html: `<div style="font-size:14px;color:#7a6f60;">Terakhir diubah:${baris}</div>`,
+                icon: 'info',
+                showCancelButton: true,
+                reverseButtons: true,
+                confirmButtonText: 'Lanjutkan',
+                cancelButtonText: 'Buang',
+                confirmButtonColor: '#c2701a',
+                cancelButtonColor: '#7a6f60',
+                allowOutsideClick: false,
+                allowEscapeKey: false,
+            });
+
+            if (!hasil.isConfirmed) {
+                hapusDraft('frozen');
+                hapusDraft('fresh');
+                draft = { frozen: null, fresh: null };
+            } else {
+                setActiveTab(tabTerakhir === 'fresh' ? 'fresh' : 'frozen');
+                Swal.fire({ title: 'Memulihkan draft...', allowOutsideClick: false, allowEscapeKey: false, didOpen: () => Swal.showLoading() });
+            }
+        }
+
+        const adaDipulihkan = !!(draft.frozen || draft.fresh);
+
+        try {
+            await Promise.all([pulihkanFrozen(draft.frozen), pulihkanFresh(draft.fresh)]);
+            draftSiap = true;
+        } catch (err) {
+            // Draft lama tidak ditimpa (autosave tetap mati) kalau pemulihan error
+            console.error(err);
+            Swal.fire({ title: 'Draft gagal dipulihkan', text: 'Refresh halaman untuk mencoba lagi. Autosave dimatikan sementara.', icon: 'error' });
+            return;
+        }
+
+        btnSave.disabled = false;
+        if (!adaDipulihkan) return;
+
+        Swal.close();
+
+        const pending = ['frozen', 'fresh'].filter(t => statusKirim[t]);
+        const pesan = catatanPulih.map(escHtml);
+        pending.forEach(t => pesan.push(`<b>${t === 'frozen' ? 'Frozen' : 'Fresh'}: ${PESAN_PENDING}</b>${linkRiwayat(t)}`));
+        catatanPulih = [];
+
+        if (pesan.length > 0) {
+            Swal.fire({ title: 'Perlu dicek', html: `<div style="font-size:14px;">${pesan.join('<br><br>')}</div>`, icon: 'warning' });
+        }
+    }
+
+    // ==================== KIRIM KE SERVER (DENGAN TANDA "SEDANG DIKIRIM") ====================
+    async function kirimDenganDraft(tab, url, payload, resetTab) {
+        if (sedangKirim) return;
+        sedangKirim = true;
+
+        const btn = document.getElementById('btnSave');
+        btn.disabled = true;
+
+        try {
+            const sebelumnya = statusKirim[tab];
+
+            if (sebelumnya) {
+                const yakin = await Swal.fire({
+                    title: 'Cek dulu sebelum menyimpan',
+                    html: `<div style="font-size:14px;">${PESAN_PENDING}<br>Percobaan terakhir: ${formatWaktu(sebelumnya)}${linkRiwayat(tab)}</div>`,
+                    icon: 'warning',
+                    showCancelButton: true,
+                    reverseButtons: true,
+                    focusCancel: true,
+                    confirmButtonText: 'Sudah dicek, Simpan',
+                    cancelButtonText: 'Batal',
+                    confirmButtonColor: '#dc2626',
+                });
+                if (!yakin.isConfirmed) return;
+            }
+
+            // Tandai SEBELUM request, supaya tetap tercatat kalau halaman ter-refresh
+            statusKirim[tab] = Date.now();
+            saveDraft(tab);
+
+            Swal.fire({ title: 'Menyimpan...', allowOutsideClick: false, allowEscapeKey: false, didOpen: () => Swal.showLoading() });
+
+            try {
+                const res = await apiFetch(url, { method: 'POST', body: JSON.stringify(payload) });
+
+                // Draft dihapus SEBELUM popup, supaya refresh saat popup tidak memunculkannya lagi
+                resetTab();
+                await Swal.fire({ title: 'Berhasil!', text: res.message, icon: 'success' });
+            } catch (err) {
+                // 4xx = server jelas menolak, data belum tersimpan
+                const ditolak = err.status >= 400 && err.status < 500 && err.status !== 408;
+
+                if (ditolak) {
+                    // Kalau sebelumnya sudah belum pasti, peringatannya tetap dipertahankan
+                    statusKirim[tab] = sebelumnya;
+                    saveDraft(tab);
+                    Swal.fire({ title: 'Gagal Menyimpan', text: err.message, icon: 'error' });
+                } else {
+                    Swal.fire({
+                        title: 'Hasil Simpan Belum Pasti',
+                        html: `<div style="font-size:14px;">${escHtml(err.message)}<br><br><b>${PESAN_PENDING}</b>${linkRiwayat(tab)}</div>`,
+                        icon: 'warning',
+                    });
+                }
+            }
+        } finally {
+            sedangKirim = false;
+            btn.disabled = false;
+        }
     }
 
     // ==================== SAVE-BAR BERSAMA (DISPATCH SESUAI TAB AKTIF) ====================
@@ -1379,20 +1891,39 @@
         return activeTab === 'fresh' ? submitOutboundFresh() : submitOutboundFrozen();
     }
 
-    function resetForm() {
-        return activeTab === 'fresh' ? resetFreshForm() : resetFrozenForm();
+    async function resetForm() {
+        if (!draftSiap || sedangKirim) return;
+
+        const tab = activeTab;
+        if (adaIsi(tab, ambilData(tab))) {
+            const hasil = await Swal.fire({
+                title: `Kosongkan form ${tab === 'fresh' ? 'Fresh' : 'Frozen'}?`,
+                text: 'Isian dan draft di tab ini akan dihapus.',
+                icon: 'warning',
+                showCancelButton: true,
+                reverseButtons: true,
+                focusCancel: true,
+                confirmButtonText: 'Ya, Reset',
+                cancelButtonText: 'Batal',
+                confirmButtonColor: '#dc2626',
+            });
+            if (!hasil.isConfirmed) return;
+        }
+
+        return tab === 'fresh' ? resetFreshForm() : resetFrozenForm();
     }
 
     window.addEventListener('DOMContentLoaded', () => {
-        const today = new Date().toISOString().split('T')[0];
+        const today = hariIni();
         document.getElementById('f_tanggal').value = today;
         document.getElementById('fr_tanggal').value = today;
 
-        loadCellOptions();
+        initCellPicker();
         renderDoCellTable();
         renderTirList();
+        initAutoSave();
 
-        loadFreshPoOptions();
+        mulaiHalaman();
     });
 </script>
 </body>
