@@ -1084,7 +1084,7 @@
             //    dinonaktifkan (server tetap memvalidasi ulang).
             const opsi = tujuan.map(t => {
                 const cukupBag = Number(t.sisa) >= summary.count;
-                const cukupKg = t.sisaKg === null || Number(t.sisaKg) + 0.001 >= summary.kg;
+                const cukupKg = dariSimpanan || t.sisaKg === null || Number(t.sisaKg) + 0.001 >= summary.kg;
                 const ok = cukupBag && cukupKg;
 
                 return `

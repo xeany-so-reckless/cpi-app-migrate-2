@@ -575,7 +575,8 @@ class StockController extends Controller
                 abort(422, "Kapasitas Cell {$to->kode_cell} tidak cukup. Sisa {$sisaBag} bag, sedangkan yang dipindah {$jumlahBag} bag.");
             }
 
-            if ($to->kapasitas_max_kg !== null) {
+            // Kembali dari cell simpanan: batas kg diabaikan, cukup batas bag.
+            if (! $dariSimpanan && $to->kapasitas_max_kg !== null) {
                 $sisaKg = round($to->sisaKapasitasKg(), 2);
                 if ($totalKg > $sisaKg + 0.001) {
                     abort(422, "Kapasitas kg Cell {$to->kode_cell} tidak cukup. Sisa {$sisaKg} kg, sedangkan yang dipindah {$totalKg} kg.");
