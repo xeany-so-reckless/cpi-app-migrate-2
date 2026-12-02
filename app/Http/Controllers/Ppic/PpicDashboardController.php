@@ -159,6 +159,7 @@ class PpicDashboardController extends Controller
         // supaya batch yang baru masuk gampang dicek paling atas.
         $rows = DB::table('serah_terima_batches')
             ->join('products', 'products.id', '=', 'serah_terima_batches.produk_id')
+            ->where('serah_terima_batches.kode_produksi', 'not like', 'SALDO-%') // batch saldo awal cell simpanan bukan produksi baru
             ->whereBetween('tanggal_produksi', [$dari, $sampai])
             ->when($kodeProdukFilter, fn ($q) => $q->where('products.code', $kodeProdukFilter))
             ->selectRaw("

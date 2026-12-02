@@ -43,6 +43,7 @@ class SerahTerimaController extends Controller
         $tanggal = $request->query('tanggal');
 
         $query = SerahTerimaBatch::with(['produk', 'tallyProduksi', 'tallyGudang', 'adminGudang', 'supervisor', 'cellReservation'])
+            ->where('kode_produksi', 'not like', 'SALDO-%') // batch saldo awal cell simpanan disembunyikan
             ->orderBy('id');
 
         if ($tanggal) {
@@ -91,6 +92,7 @@ class SerahTerimaController extends Controller
             ->implode(' + ');
 
         $baseQuery = DB::table('serah_terima_batches')
+            ->where('serah_terima_batches.kode_produksi', 'not like', 'SALDO-%') // bukan produksi baru
             ->whereBetween('tanggal_produksi', [$dari, $sampai]);
 
         // 1. Ringkasan total untuk rentang terpilih

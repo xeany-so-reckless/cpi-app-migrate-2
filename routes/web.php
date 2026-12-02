@@ -4,6 +4,7 @@ use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\Warehouse\WarehouseDashboardController;
 use App\Http\Controllers\Warehouse\StockController;
+use App\Http\Controllers\Warehouse\SaldoAwalSimpananController;
 use App\Http\Controllers\Warehouse\AuthController as WarehouseStockAuthController;
 use App\Http\Controllers\TallyPro\AuthController;
 use App\Http\Controllers\TallyPro\TallyInputController;
@@ -58,6 +59,10 @@ Route::prefix('warehouse/stock')->name('warehouse.stock.')->group(function () {
 
                 // Baru: upload Excel penyesuaian stock cell
         Route::post('/upload', [StockController::class, 'uploadExcel'])->name('upload');
+
+        // BARU - Upload saldo awal khusus cell simpanan (preview dulu, lalu simpan)
+        Route::post('/saldo-awal-simpanan/preview', [SaldoAwalSimpananController::class, 'preview'])->name('saldo-awal-simpanan.preview');
+        Route::post('/saldo-awal-simpanan/simpan', [SaldoAwalSimpananController::class, 'simpan'])->name('saldo-awal-simpanan.simpan');
 
         // // BARU - Pindahkan bag ke cell simpanan (1C01-1C06) + daftar tujuannya.
         // // Middleware grup ini sudah membatasi ke admin_gudang & supervisor_gudang,

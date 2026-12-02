@@ -450,6 +450,13 @@
             <span class="material-symbols-outlined" style="font-size:16px; vertical-align:middle;">upload_file</span> Upload Excel
         </button>
         <input type="file" id="excelUploadInput" accept=".xlsx,.xls" style="display:none;" onchange="handleExcelUpload(this)">
+
+        @if($canTransfer)
+        <button class="btn-transfer" onclick="document.getElementById('saldoAwalInput').click()">
+            <span class="material-symbols-outlined" style="font-size:16px; vertical-align:middle;">inventory_2</span> Upload Cell Simpanan
+        </button>
+        <input type="file" id="saldoAwalInput" accept=".xlsx,.xls" style="display:none;" onchange="pilihFileSaldoAwal(this)">
+        @endif
     </div>
 
     <div class="table-section">
@@ -592,6 +599,154 @@
                 Swal.fire({ title: 'Gagal', text: err.message, icon: 'error' });
             } finally {
                 input.value = '';
+            }
+        }
+
+                // ---------- Upload saldo awal CELL SIMPANAN ----------
+
+        let isSaldoAwalBusy = false;
+
+        function pilihFileSaldoAwal(input) {
+            const file = input.files[0];
+            input.value = '';
+            if (!file) return;
+            mulaiSaldoAwal(file);
+        }
+
+        async function kirimSaldoAwal(url, file, tanggal) {
+            const fd = new FormData();
+            fd.append('file', file);
+            fd.append('tanggal_produksi', tanggal);
+
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: { 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' },
+                body: fd,
+            });
+            const data = await res.json().catch(() => ({}));
+
+            if (!res.ok) {
+                const err = new Error(data.message || `Gagal memproses file (HTTP ${res.status}).`);
+                err.daftar = Array.isArray(data.errors) ? data.errors : [];
+                throw err;
+            }
+            return data;
+        }
+
+        function htmlPreviewSaldoAwal(p) {
+            const f = (v) => Number(v || 0).toLocaleString('id-ID', { maximumFractionDigits: 2 });
+
+            const baris = p.ringkasan.map(r => `
+                <tr>
+                    <td><b>${esc(r.cell)}</b></td>
+                    <td style="text-align:right;">${f(r.bag)}</td>
+                    <td style="text-align:right;">${f(r.kg)}</td>
+                    <td style="text-align:right;">${f(r.produk)}</td>
+                </tr>`).join('');
+
+            const errHtml = p.errors.length ? `
+                <div style="text-align:left; margin-top:12px; font-size:12px; color:#dc2626; max-height:160px; overflow-y:auto;">
+                    <b>Masalah (${p.errors.length}) - harus diperbaiki dulu:</b>
+                    <ul style="margin-left:18px;">${p.errors.map(e => `<li>${esc(e)}</li>`).join('')}</ul>
+                </div>` : '';
+
+            const warnHtml = p.warnings.length ? `
+                <div style="text-align:left; margin-top:12px; font-size:12px; color:#b45309; max-height:120px; overflow-y:auto;">
+                    <b>Peringatan (${p.warnings.length}):</b>
+                    <ul style="margin-left:18px;">${p.warnings.map(e => `<li>${esc(e)}</li>`).join('')}</ul>
+                </div>` : '';
+
+            return `
+                <div style="text-align:left; font-size:13px; color:#475569;">
+                    File <b>${esc(p.namaFile)}</b> &middot; tanggal produksi <b>${esc(p.tanggal)}</b> (kuning)<br>
+                    Total <b>${f(p.total.bag)} bag</b> &middot; <b>${f(p.total.kg)} kg</b> &middot; ${f(p.total.grup)} grup produk &middot; ${f(p.total.batch)} batch
+                </div>
+                <div style="max-height:240px; overflow-y:auto; margin-top:10px;">
+                    <table style="width:100%; font-size:12px; border-collapse:collapse;">
+                        <thead><tr style="text-align:left; border-bottom:1px solid #cbd5e1;">
+                            <th>Cell</th><th style="text-align:right;">Bag</th><th style="text-align:right;">Kg</th><th style="text-align:right;">Produk</th>
+                        </tr></thead>
+                        <tbody>${baris}</tbody>
+                    </table>
+                </div>
+                ${errHtml}${warnHtml}`;
+        }
+
+        async function mulaiSaldoAwal(file) {
+            if (isSaldoAwalBusy) return;
+
+            // 1. Tanggal produksi (menentukan warna; kuning = Okt-Des)
+            const tgl = await Swal.fire({
+                title: 'Upload Cell Simpanan',
+                html: '<div style="font-size:13px;color:#475569;">Tanggal produksi untuk semua bag di file ini.<br>Warna kuning = Oktober-Desember.</div>',
+                input: 'date',
+                inputValue: '2026-12-01',
+                showCancelButton: true,
+                reverseButtons: true,
+                confirmButtonText: 'Lanjut Preview',
+                cancelButtonText: 'Batal',
+                inputValidator: (v) => {
+                    if (!v) return 'Tanggal wajib diisi.';
+                    if (Number(v.split('-')[1]) < 10) return 'Tanggal harus di bulan Oktober sampai Desember.';
+                },
+            });
+            if (!tgl.isConfirmed) return;
+            const tanggal = tgl.value;
+
+            // 2. Preview (belum menyimpan apa-apa)
+            let preview;
+            try {
+                isSaldoAwalBusy = true;
+                Swal.fire({ title: 'Membaca Excel...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+                preview = await kirimSaldoAwal(`{{ route('warehouse.stock.saldo-awal-simpanan.preview') }}`, file, tanggal);
+            } catch (err) {
+                isSaldoAwalBusy = false;
+                Swal.fire({ title: 'Gagal', text: err.message, icon: 'error' });
+                return;
+            }
+            isSaldoAwalBusy = false;
+
+            // 3. Tampilkan ringkasan, konfirmasi kalau tidak ada masalah
+            const konfirmasi = await Swal.fire({
+                title: preview.bisaDisimpan ? 'Preview - Siap Disimpan' : 'Preview - Ada Masalah',
+                html: htmlPreviewSaldoAwal(preview),
+                icon: preview.bisaDisimpan ? 'question' : 'warning',
+                width: 640,
+                showConfirmButton: preview.bisaDisimpan,
+                showCancelButton: true,
+                reverseButtons: true,
+                confirmButtonText: 'Simpan ke Cell Simpanan',
+                cancelButtonText: 'Tutup',
+                confirmButtonColor: '#d97706',
+                cancelButtonColor: '#64798c',
+            });
+            if (!konfirmasi.isConfirmed) return;
+
+            // 4. Simpan
+            try {
+                isSaldoAwalBusy = true;
+                Swal.fire({
+                    title: 'Menyimpan...',
+                    html: 'Mohon tunggu, jangan tutup halaman ini.',
+                    allowOutsideClick: false,
+                    didOpen: () => Swal.showLoading(),
+                });
+                const hasil = await kirimSaldoAwal(`{{ route('warehouse.stock.saldo-awal-simpanan.simpan') }}`, file, tanggal);
+
+                await Swal.fire({ title: 'Berhasil!', text: hasil.message, icon: 'success' });
+
+                selectedBags = {};
+                batchCache = {};
+                await loadStockData();
+            } catch (err) {
+                const daftar = (err.daftar || []).map(e => `<li>${esc(e)}</li>`).join('');
+                await Swal.fire({
+                    title: 'Gagal',
+                    html: `<div style="font-size:13px;">${esc(err.message)}</div>${daftar ? `<ul style="text-align:left;font-size:12px;margin:8px 0 0 18px;">${daftar}</ul>` : ''}`,
+                    icon: 'error',
+                });
+            } finally {
+                isSaldoAwalBusy = false;
             }
         }
 
