@@ -8,6 +8,8 @@
     @include('partials.favicon')
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+    {{-- Library Excel (client-side) untuk download Tally Loading versi Excel (simpel, data saja) --}}
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
     {{-- Library QR Code (client-side) untuk tanda tangan Warehouse di PDF Tally Loading & Tally Tir --}}
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@48,400,0,0" />
@@ -491,6 +493,9 @@
             ${tirHtml}
             <div class="detail-actions">
                 ${tirButton}
+                <button class="btn btn-outline" onclick="downloadExcel(${id})">
+                    <span class="material-symbols-outlined" style="font-size:16px;">table_view</span> Excel
+                </button>
                 <button class="btn btn-amber" onclick="downloadPdf(${id})">
                     <span class="material-symbols-outlined" style="font-size:16px;">picture_as_pdf</span> Download PDF
                 </button>
@@ -629,6 +634,9 @@
                 ${itemsHtml || '<div class="empty-state">Tidak ada data item.</div>'}
             </div>
             <div class="detail-actions">
+                <button class="btn btn-outline" onclick="downloadFreshExcel(${id})">
+                    <span class="material-symbols-outlined" style="font-size:16px;">table_view</span> Excel
+                </button>
                 <button class="btn btn-amber" onclick="downloadFreshPdf(${id})">
                     <span class="material-symbols-outlined" style="font-size:16px;">picture_as_pdf</span> Download PDF
                 </button>
@@ -948,7 +956,7 @@
         await pdfSaveArea(area, filename, 'portrait');
     }
 
-        // ---------- Susun data DO Frozen -> struktur dokumen Tally Loading ----------
+    // ---------- Susun data DO Frozen -> struktur dokumen Tally Loading ----------
     function pdfBuildFrozenDoc(detail) {
         const groups = new Map(); // urutan kemunculan = urutan saat muat
 
@@ -1015,12 +1023,13 @@
         };
     }
 
+    // Dipakai bersama oleh download PDF dan download Excel.
     async function pdfRunWithLoading(buildFn) {
         if (pdfBusy) return;
         pdfBusy = true;
 
         Swal.fire({
-            title: 'Membuat PDF...',
+            title: 'Membuat file...',
             text: 'Mohon tunggu sebentar.',
             allowOutsideClick: false,
             allowEscapeKey: false,
@@ -1031,7 +1040,7 @@
             await buildFn();
             Swal.close();
         } catch (err) {
-            Swal.fire({ title: 'Gagal Membuat PDF', text: err.message, icon: 'error' });
+            Swal.fire({ title: 'Gagal Membuat File', text: err.message, icon: 'error' });
         } finally {
             pdfBusy = false;
         }
@@ -1249,6 +1258,114 @@
             await pdfRenderTir(
                 pdfBuildTirDoc(detail),
                 `Tally_Tir_${pdfFileSafe(detail.noDo)}_${detail.tanggal}.pdf`
+            );
+        });
+    }
+
+    // ============================================================
+    // ==================  DOWNLOAD EXCEL (SIMPEL)  ================
+    // ============================================================
+    // Excel versi simpel: data saja, tanpa QR dan tanpa layout form.
+    //  - Frozen : 1 baris = 1 bag
+    //  - Fresh  : 1 baris = 1 item
+    // Angka Kg/Qty disimpan sebagai angka asli (bukan teks) supaya
+    // bisa langsung di-SUM atau difilter di Excel.
+    // ============================================================
+    function excelSave(aoa, colWidths, sheetName, filename) {
+        const ws = XLSX.utils.aoa_to_sheet(aoa);
+        ws['!cols'] = colWidths.map(w => ({ wch: w }));
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, sheetName);
+        XLSX.writeFile(wb, filename);
+    }
+
+    // ---------- Frozen: 1 baris = 1 bag ----------
+    function downloadExcel(id) {
+        return pdfRunWithLoading(async () => {
+            const detail = await getDetail(id);
+
+            const aoa = [
+                ['No DO', detail.noDo],
+                ['Tanggal', detail.tanggal],
+                ['Customer', detail.namaCustomer],
+                ['No Pol', detail.noPol],
+                ['Driver', detail.namaDriver],
+                ['Checker', detail.checkerNama],
+                [],
+                ['No', 'Cell', 'Bag', 'Kode Produksi', 'Produk', 'Warna', 'Kg'],
+            ];
+
+            let no = 0;
+            let totalKg = 0;
+            detail.cells.forEach(c => {
+                c.bags.forEach(b => {
+                    no++;
+                    const kg = Number(b.kg);
+                    totalKg += kg;
+                    aoa.push([
+                        no,
+                        c.kodeCell,
+                        b.nomorBag ?? 'Stock Adj.',
+                        b.kodeProduksi ?? '-',
+                        b.namaProduk ?? '-',
+                        WARNA_LABEL[b.warna] ?? '',
+                        kg,
+                    ]);
+                });
+            });
+
+            aoa.push([]);
+            aoa.push(['Total Bag', no]);
+            aoa.push(['Total Kg', totalKg]);
+
+            excelSave(
+                aoa,
+                [14, 12, 12, 18, 28, 10, 10],
+                'Tally Loading',
+                `Tally_Loading_${pdfFileSafe(detail.noDo)}_${detail.tanggal}.xlsx`
+            );
+        });
+    }
+
+    // ---------- Fresh: 1 baris = 1 item ----------
+    function downloadFreshExcel(id) {
+        return pdfRunWithLoading(async () => {
+            const detail = await getFreshDetail(id);
+
+            const aoa = [
+                ['No PO', detail.noPo],
+                ['Tanggal', detail.tanggal],
+                ['Customer', detail.namaCustomer],
+                ['No Pol', detail.noPol],
+                ['Driver', detail.namaDriver],
+                ['Checker', detail.checkerNama],
+                [],
+                ['No', 'Kode Produksi', 'Kode Produk', 'Produk', 'Qty', 'Keterangan'],
+            ];
+
+            let totalQty = 0;
+            detail.items.forEach((item, i) => {
+                const qty = Number(item.qty);
+                totalQty += qty;
+                aoa.push([
+                    i + 1,
+                    item.kodeProduksi ?? '-',
+                    item.kodeProduk ?? '-',
+                    item.namaProduk ?? '-',
+                    qty,
+                    item.keterangan ?? '',
+                ]);
+            });
+
+            aoa.push([]);
+            aoa.push(['Total Item', detail.items.length]);
+            aoa.push(['Total Qty', totalQty]);
+
+            excelSave(
+                aoa,
+                [14, 18, 16, 28, 10, 30],
+                'Tally Loading Fresh',
+                `Tally_Loading_Fresh_${pdfFileSafe(detail.noPo)}_${detail.tanggal}.xlsx`
             );
         });
     }
