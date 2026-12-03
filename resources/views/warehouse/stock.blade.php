@@ -331,7 +331,7 @@
         }
         .warna-empty { padding: 14px 16px; font-size: 0.8rem; color: var(--muted); font-style: italic; }
 
-        /* ===== Pindah stock ke cell simpanan ===== */
+        /* ===== Pindah stock ke cell simpanan / cell biasa ===== */
         .transfer-bar {
             display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
             background: var(--surface);
@@ -602,7 +602,7 @@
             }
         }
 
-                // ---------- Upload saldo awal CELL SIMPANAN ----------
+        // ---------- Upload saldo awal CELL SIMPANAN ----------
 
         let isSaldoAwalBusy = false;
 
@@ -1069,10 +1069,15 @@
                     <div class="transfer-actions">
                         <button type="button" class="btn-link" onclick="selectAllCell(${cellId}, true)">Pilih semua</button>
                         <button type="button" class="btn-link" onclick="selectAllCell(${cellId}, false)">Kosongkan pilihan</button>
-                        <button type="button" class="btn-transfer" ${count === 0 ? 'disabled' : ''} onclick="startTransfer(${cellId})">
+                        <button type="button" class="btn-transfer" ${count === 0 ? 'disabled' : ''} onclick="startTransfer(${cellId}, 'simpanan')">
                             <span class="material-symbols-outlined" style="font-size:16px;">move_down</span>
                             ${dariSimpanan ? 'Pindahkan ke Cell Biasa' : 'Pindahkan ke Cell Simpanan'}
                         </button>
+                        ${dariSimpanan ? '' : `
+                        <button type="button" class="btn-transfer" style="background:var(--ice); border-color:var(--ice); color:#05141a;" ${count === 0 ? 'disabled' : ''} onclick="startTransfer(${cellId}, 'biasa')">
+                            <span class="material-symbols-outlined" style="font-size:16px;">swap_horiz</span>
+                            Transfer Cell
+                        </button>`}
                     </div>
                 </div>
             `;
@@ -1177,20 +1182,24 @@
             `).join('') + `</div>`;
         }
 
-        // ---------- Pindahkan bag ke cell simpanan ----------
+        // ---------- Pindahkan bag (ke cell simpanan / ke cell biasa) ----------
+        // mode 'simpanan' = tombol lama (biasa -> simpanan, atau simpanan -> biasa)
+        // mode 'biasa'    = tombol "Transfer Cell" (biasa -> biasa, produk sama)
 
-        async function startTransfer(cellId) {
+        async function startTransfer(cellId, mode = 'simpanan') {
             if (isTransferring) return;
 
             const cellData = getCellData(cellId);
             const summary = getSelectionSummary(cellId);
 
-                        if (!cellData || summary.count === 0) return;
+            if (!cellData || summary.count === 0) return;
 
             const dariSimpanan = !!cellData.isSimpanan;
+            // Tujuan cell biasa: dari simpanan, atau dari cell biasa lewat tombol "Transfer Cell".
+            const keBiasa = dariSimpanan || mode === 'biasa';
 
-            // Dari cell simpanan: wajib satu produk per proses.
-            if (dariSimpanan && summary.produkIds.length > 1) {
+            // Tujuan cell biasa: wajib satu produk per proses.
+            if (keBiasa && summary.produkIds.length > 1) {
                 Swal.fire({
                     title: 'Produk berbeda',
                     text: 'Bag yang dipilih berasal dari lebih dari satu produk. Pindahkan satu produk per proses.',
@@ -1200,10 +1209,10 @@
             }
 
             // 1. Ambil daftar tujuan + sisa kapasitas live.
-            //    Dari cell biasa  -> 6 cell simpanan.
-            //    Dari simpanan    -> cell biasa yang terkunci produk yang sama.
-            const urlTujuan = dariSimpanan
-                ? `{{ route('warehouse.stock.tujuan-produk') }}?produk_id=${encodeURIComponent(summary.produkIds[0])}`
+            //    Ke cell simpanan -> 6 cell simpanan.
+            //    Ke cell biasa    -> cell biasa lain yang terkunci produk yang sama.
+            const urlTujuan = keBiasa
+                ? `{{ route('warehouse.stock.tujuan-produk') }}?produk_id=${encodeURIComponent(summary.produkIds[0])}&exclude_cell_id=${encodeURIComponent(cellId)}`
                 : `{{ route('warehouse.stock.tujuan-simpanan') }}`;
 
             let tujuan;
@@ -1227,20 +1236,20 @@
             if (!tujuan || tujuan.length === 0) {
                 Swal.fire({
                     title: 'Tidak ada cell tujuan',
-                    text: dariSimpanan
-                        ? 'Belum ada cell yang terkunci untuk produk ini. Bag dari cell simpanan hanya bisa dipindah ke cell yang sudah terkunci produk yang sama.'
+                    text: keBiasa
+                        ? 'Belum ada cell lain yang terkunci untuk produk ini. Bag hanya bisa dipindah ke cell yang sudah terkunci produk yang sama.'
                         : 'Belum ada cell simpanan yang aktif.',
                     icon: 'warning',
                 });
                 return;
             }
 
-            // 2. Modal pilih tujuan. Cell yang kapasitasnya tidak cukup
-            //    dinonaktifkan (server tetap memvalidasi ulang).
+            // 2. Modal pilih tujuan. Cell yang kapasitas bag-nya tidak cukup
+            //    dinonaktifkan (server tetap memvalidasi ulang). Batas kg
+            //    diabaikan, hanya bag yang dicek.
             const opsi = tujuan.map(t => {
                 const cukupBag = Number(t.sisa) >= summary.count;
-                const cukupKg = dariSimpanan || t.sisaKg === null || Number(t.sisaKg) + 0.001 >= summary.kg;
-                const ok = cukupBag && cukupKg;
+                const ok = cukupBag;
 
                 return `
                     <label style="display:flex; align-items:center; gap:10px; padding:9px 12px; border:1px solid #d5dde5; border-radius:8px; margin-bottom:8px; cursor:${ok ? 'pointer' : 'not-allowed'}; opacity:${ok ? 1 : 0.5};">
@@ -1254,8 +1263,8 @@
                 `;
             }).join('');
 
-             const hasil = await Swal.fire({
-                title: dariSimpanan ? 'Pindahkan ke Cell Biasa' : 'Pindahkan ke Cell Simpanan',
+            const hasil = await Swal.fire({
+                title: dariSimpanan ? 'Pindahkan ke Cell Biasa' : (keBiasa ? 'Transfer ke Cell Lain' : 'Pindahkan ke Cell Simpanan'),
                 html: `
                     <div style="text-align:left; font-size:13px; color:#475569; margin-bottom:12px;">
                         Dari Cell <b>${esc(cellData.kodeCell)}</b>:
@@ -1264,7 +1273,7 @@
                     </div>
                     <div style="text-align:left;">${opsi}</div>
                     <div style="text-align:left; font-size:12px; color:#b45309; margin-top:10px;">
-                        ${dariSimpanan
+                        ${keBiasa
                             ? 'Bag hanya bisa dipindah ke cell yang terkunci produk yang sama, dan tidak ada fitur batalkan.'
                             : 'Bag di cell simpanan tidak bisa di-Outbound sebelum dipindah ke cell biasa.'}
                     </div>

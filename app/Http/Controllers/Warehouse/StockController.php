@@ -407,30 +407,45 @@ class StockController extends Controller
     }
 
     /**
-     * BARU - Daftar cell BIASA yang boleh menerima bag dari cell simpanan:
-     * hanya cell aktif yang SUDAH terkunci ke produk yang sama dengan bag
-     * yang dipindah (?produk_id=...), lengkap dengan sisa kapasitas.
+     * Daftar cell BIASA yang boleh menerima bag (dari cell simpanan ATAU
+     * dari cell biasa lain): cell aktif yang SUDAH terkunci ke produk yang
+     * sama dengan bag yang dipindah (?produk_id=...), ATAU cell yang masih
+     * kosong (belum terkunci produk apa pun). Lengkap dengan sisa kapasitas;
+     * untuk cell kosong, kapasitas dihitung memakai produk yang dipindah.
+     *
+     * ?exclude_cell_id=... (opsional) dipakai supaya cell asal tidak muncul
+     * sebagai tujuan saat pemindahan dari cell biasa.
      */
     public function tujuanProduk(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'produk_id' => ['required', 'integer', 'exists:products,id'],
+            'produk_id'       => ['required', 'integer', 'exists:products,id'],
+            'exclude_cell_id' => ['nullable', 'integer'],
         ]);
+
+        $produk = Product::find($data['produk_id']);
 
         $cells = Cell::with('currentProduct')
             ->where('is_simpanan', false)
             ->where('is_active', true)
-            ->where('current_product_id', $data['produk_id'])
+            ->where(function ($q) use ($data) {
+                $q->where('current_product_id', $data['produk_id'])
+                    ->orWhereNull('current_product_id');
+            })
+            ->when($data['exclude_cell_id'] ?? null, fn ($q, $id) => $q->where('id', '!=', $id))
             ->orderBy('kode_cell')
             ->get()
-            ->map(fn (Cell $c) => $this->formatTujuan($c))
+            // Cell tanpa kunci produk tapi masih ada stock (data lama) tidak
+            // ditawarkan, supaya tidak tercampur produk lain.
+            ->filter(fn (Cell $c) => $c->current_product_id !== null || $c->stockBag() <= 0)
+            ->map(fn (Cell $c) => $this->formatTujuan($c, $produk))
             ->values();
 
         return response()->json($cells);
     }
 
     /**
-     * BARU - Pindahkan bag terpilih dari 1 cell asal ke 1 cell tujuan.
+     * Pindahkan bag terpilih dari 1 cell asal ke 1 cell tujuan.
      * Payload:
      * {
      *   from_cell_id: 12,
@@ -438,11 +453,13 @@ class StockController extends Controller
      *   bags: [ { batch_id: 5, nomor_bag: 3 }, ... ]
      * }
      *
-     * Dua arah yang diizinkan:
+     * Tiga arah yang diizinkan:
      * 1. Cell BIASA -> cell SIMPANAN (bebas produk apa saja).
      * 2. Cell SIMPANAN -> cell BIASA, dengan syarat: semua bag yang dipilih
-     *    satu produk yang sama, dan cell tujuan SUDAH terkunci ke produk itu.
-     * Simpanan -> simpanan dan biasa -> biasa DITOLAK.
+     *    satu produk yang sama, dan cell tujuan terkunci ke produk itu ATAU
+     *    masih kosong (kalau kosong, otomatis dikunci ke produk tsb).
+     * 3. Cell BIASA -> cell BIASA lain, dengan syarat yang sama seperti (2).
+     * Simpanan -> simpanan DITOLAK.
      *
      * PENTING: kg TIDAK dipercaya dari input client - di-lookup ulang
      * dari batch asli di server. Lokasi bag divalidasi ulang lewat
@@ -451,7 +468,8 @@ class StockController extends Controller
      * transaksi dengan lock pada kedua cell, supaya aman dari klik ganda
      * dan request bersamaan.
      *
-     * Kapasitas tujuan (bag dan kg) wajib dipatuhi.
+     * Kapasitas tujuan: HANYA batas bag yang dipatuhi. Batas kg diabaikan
+     * untuk semua arah pemindahan.
      */
     public function transfer(Request $request): JsonResponse
     {
@@ -514,10 +532,6 @@ class StockController extends Controller
                 abort(422, 'Pemindahan antar cell simpanan tidak diperbolehkan.');
             }
 
-            if (! $dariSimpanan && ! $keSimpanan) {
-                abort(422, "Cell {$to->kode_cell} bukan cell simpanan. Dari cell biasa, bag hanya boleh dipindah ke cell simpanan.");
-            }
-
             // Bag yang SAAT INI benar-benar ada di cell asal.
             $fisik = collect($from->daftarBagFisik(true))
                 ->keyBy(fn ($item) => $item['batch_id'].'-'.$item['nomor_bag']);
@@ -549,9 +563,10 @@ class StockController extends Controller
                 abort(422, "{$tidakValid} bag yang dicentang sudah tidak tersedia di Cell {$from->kode_cell} (mungkin sudah keluar atau sudah dipindah). Muat ulang halaman lalu coba lagi.");
             }
 
-            // Dari simpanan ke cell biasa: satu produk saja, dan tujuan
-            // harus sudah terkunci ke produk yang sama.
-            if ($dariSimpanan) {
+            // Tujuan cell biasa (dari simpanan ATAU dari cell biasa lain):
+            // satu produk saja, dan tujuan harus terkunci ke produk yang
+            // sama ATAU masih kosong (lalu otomatis dikunci ke produk itu).
+            if (! $keSimpanan) {
                 $produkIds = collect($rows)->pluck('produk_id')->unique()->values();
 
                 if ($produkIds->count() > 1) {
@@ -560,27 +575,31 @@ class StockController extends Controller
 
                 $produkId = (int) $produkIds->first();
 
-                if (! $to->terkunciKeProdukId($produkId)) {
-                    $namaProduk = Product::find($produkId)->name ?? '-';
-                    abort(422, "Cell {$to->kode_cell} tidak terkunci untuk produk \"{$namaProduk}\". Bag dari cell simpanan hanya boleh dipindah ke cell yang sudah terkunci produk yang sama.");
+                $produkModel = Product::find($produkId);
+
+                if ($to->isKosong()) {
+                    // Kosong di sini = tidak terkunci DAN tidak ada stock.
+                    if ($to->stockBag() > 0) {
+                        abort(422, "Cell {$to->kode_cell} berisi stock tanpa kunci produk, jadi tidak bisa dipakai sebagai tujuan.");
+                    }
+
+                    // Kunci dulu sebelum cek kapasitas, supaya kapasitas
+                    // yang dipakai adalah kapasitas standar produk ini.
+                    $to->lockKeProduk($produkModel);
+                } elseif (! $to->terkunciKeProdukId($produkId)) {
+                    $namaProduk = $produkModel->name ?? '-';
+                    abort(422, "Cell {$to->kode_cell} tidak terkunci untuk produk \"{$namaProduk}\". Bag hanya boleh dipindah ke cell kosong atau cell yang sudah terkunci produk yang sama.");
                 }
             }
 
             $jumlahBag = count($rows);
             $totalKg = round($totalKg, 2);
 
-            // Cek kapasitas tujuan - bag dan kg sama-sama wajib dipatuhi.
+            // Cek kapasitas tujuan - hanya batas bag yang dipatuhi.
+            // Batas kg diabaikan untuk semua arah pemindahan.
             $sisaBag = $to->sisaKapasitas();
             if ($jumlahBag > $sisaBag) {
                 abort(422, "Kapasitas Cell {$to->kode_cell} tidak cukup. Sisa {$sisaBag} bag, sedangkan yang dipindah {$jumlahBag} bag.");
-            }
-
-            // Kembali dari cell simpanan: batas kg diabaikan, cukup batas bag.
-            if (! $dariSimpanan && $to->kapasitas_max_kg !== null) {
-                $sisaKg = round($to->sisaKapasitasKg(), 2);
-                if ($totalKg > $sisaKg + 0.001) {
-                    abort(422, "Kapasitas kg Cell {$to->kode_cell} tidak cukup. Sisa {$sisaKg} kg, sedangkan yang dipindah {$totalKg} kg.");
-                }
             }
 
             foreach ($rows as $row) {
@@ -602,16 +621,18 @@ class StockController extends Controller
             return [
                 'from'        => $from->kode_cell,
                 'to'          => $to->kode_cell,
-                'arah'        => $dariSimpanan ? 'dari_simpanan' : 'ke_simpanan',
+                'arah'        => $dariSimpanan ? 'dari_simpanan' : ($keSimpanan ? 'ke_simpanan' : 'antar_biasa'),
                 'jumlahBag'   => $jumlahBag,
                 'totalKg'     => $totalKg,
                 'jumlahBatch' => collect($rows)->pluck('batch_id')->unique()->count(),
             ];
         });
 
-        $deskripsiArah = $hasil['arah'] === 'dari_simpanan'
-            ? "Cell simpanan {$hasil['from']} -> Cell {$hasil['to']}"
-            : "Cell {$hasil['from']} -> Cell simpanan {$hasil['to']}";
+        $deskripsiArah = match ($hasil['arah']) {
+            'dari_simpanan' => "Cell simpanan {$hasil['from']} -> Cell {$hasil['to']}",
+            'ke_simpanan'   => "Cell {$hasil['from']} -> Cell simpanan {$hasil['to']}",
+            default         => "Cell {$hasil['from']} -> Cell {$hasil['to']} (transfer antar cell biasa)",
+        };
 
         ActivityLogger::log(
             'warehouse_stock',
@@ -1035,15 +1056,27 @@ class StockController extends Controller
     /**
      * Bentuk 1 cell tujuan untuk modal pemindahan (bag & kg).
      */
-    private function formatTujuan(Cell $c): array
+    private function formatTujuan(Cell $c, ?Product $produkAcuan = null): array
     {
+        $kosong = ! $c->isSimpanan() && $c->isKosong();
+
+        if ($kosong && $produkAcuan) {
+            // Cell kosong: pakai kapasitas standar produk yang akan masuk.
+            $kapasitas = $c->kapasitasBagUntukProduk($produkAcuan) ?? $c->kapasitas_max;
+            $sisa = max(0, $kapasitas - $c->stockBag());
+        } else {
+            $kapasitas = $c->kapasitasBagUntukProduk($c->currentProduct);
+            $sisa = $c->sisaKapasitas();
+        }
+
         return [
             'id'             => $c->id,
             'kodeCell'       => $c->kode_cell,
             'lantai'         => $c->lantai,
-            'kapasitasMax'   => $c->kapasitasBagUntukProduk($c->currentProduct),
+            'kosong'         => $kosong,
+            'kapasitasMax'   => $kapasitas,
             'terpakai'       => $c->stockBag(),
-            'sisa'           => $c->sisaKapasitas(),
+            'sisa'           => $sisa,
             'kapasitasMaxKg' => $c->kapasitas_max_kg !== null ? (float) $c->kapasitas_max_kg : null,
             'terpakaiKg'     => round($c->terpakaiKg(), 2),
             'sisaKg'         => $c->kapasitas_max_kg !== null ? round($c->sisaKapasitasKg(), 2) : null,
