@@ -554,12 +554,45 @@
             renderAll();
         }
 
-        async function handleExcelUpload(input) {
+                async function handleExcelUpload(input) {
             const file = input.files[0];
             if (!file) return;
 
+            const pilih = await Swal.fire({
+                title: 'Mode Upload Excel',
+                html: `<div style="text-align:left; font-size:13px; color:#475569;">File: <b>${esc(file.name)}</b></div>`,
+                input: 'radio',
+                inputOptions: {
+                    samakan: 'Samakan dengan Excel (angka Excel = stock sebenarnya, stock bisa berkurang)',
+                    tambah: 'Tambahkan ke stock (angka Excel = tambahan, stock lama tetap)',
+                },
+                inputValue: 'samakan',
+                showCancelButton: true,
+                reverseButtons: true,
+                confirmButtonText: 'Lanjut Upload',
+                cancelButtonText: 'Batal',
+                inputValidator: (v) => (!v ? 'Pilih salah satu mode.' : undefined),
+            });
+            if (!pilih.isConfirmed) { input.value = ''; return; }
+            const mode = pilih.value;
+
+            if (mode === 'tambah') {
+                const yakin = await Swal.fire({
+                    title: 'Tambahkan ke stock?',
+                    html: '<div style="font-size:13px; color:#475569;">Angka di Excel akan <b>ditambahkan</b> ke stock yang sudah ada. Kalau file yang sama terupload dua kali, stock jadi dobel dan tidak ada tombol batal.</div>',
+                    icon: 'warning',
+                    showCancelButton: true,
+                    reverseButtons: true,
+                    confirmButtonText: 'Ya, Tambahkan',
+                    cancelButtonText: 'Batal',
+                    confirmButtonColor: '#d97706',
+                });
+                if (!yakin.isConfirmed) { input.value = ''; return; }
+            }
+
             const formData = new FormData();
             formData.append('file', file);
+            formData.append('mode', mode);
 
             Swal.fire({
                 title: 'Memproses Excel...',
@@ -590,7 +623,7 @@
 
                 await Swal.fire({
                     title: 'Selesai!',
-                    html: `<div>${result.berhasil} cell berhasil disesuaikan.</div>${dilewatiHtml}`,
+                     html: `<div>${result.berhasil} cell berhasil ${result.mode === 'tambah' ? 'ditambahkan' : 'disesuaikan'}.</div>${dilewatiHtml}`,
                     icon: result.dilewati.length > 0 ? 'warning' : 'success',
                 });
 

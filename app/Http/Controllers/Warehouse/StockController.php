@@ -692,9 +692,14 @@ class StockController extends Controller
      */
     public function uploadExcel(Request $request): JsonResponse
     {
-        $request->validate([
+         $request->validate([
             'file' => ['required', 'file', 'mimes:xlsx,xls', 'max:10240'],
+            'mode' => ['nullable', 'in:samakan,tambah'],
         ]);
+
+        // samakan = angka Excel adalah stock sebenarnya (perilaku lama, default)
+        // tambah  = angka Excel adalah jumlah yang DITAMBAHKAN ke stock sistem
+        $mode = $request->input('mode') ?: 'samakan';
 
         $file = $request->file('file');
         $user = $request->user('tally');
@@ -803,15 +808,23 @@ class StockController extends Controller
                 continue;
             }
 
-            $jumlahAktual = (int) $jumlahRaw;
+            $jumlahExcel = (int) $jumlahRaw;
+
+            // Mode tambah: angka Excel = jumlah tambahan, harus lebih dari 0.
+            if ($mode === 'tambah' && $jumlahExcel <= 0) {
+                $dilewati[] = ['baris' => $rowKey, 'kode_cell' => $kodeCell, 'alasan' => 'Mode tambah: JUMLAH (BAG) harus lebih dari 0'];
+                continue;
+            }
+
             $terpakaiSebelum = $this->hitungTerpakaiSistem($cell);
+            $jumlahAktual = $mode === 'tambah' ? $terpakaiSebelum + $jumlahExcel : $jumlahExcel;
             $selisih = $jumlahAktual - $terpakaiSebelum;
 
             // --- REVISI (Kunci Produk): tentukan produk untuk Cell ini
             // SEBELUM adjustment dibuat, supaya baris yang bermasalah
             // tidak meninggalkan adjustment setengah jalan. ---
             $produk = null;
-            if ($jumlahAktual > 0 && $colKodeProduk) {
+            if ($jumlahExcel > 0 && $colKodeProduk) {
                 $kodeProdukRaw = trim((string) ($row[$colKodeProduk] ?? ''));
                 $namaProdukRaw = $colNamaProduk ? trim((string) ($row[$colNamaProduk] ?? '')) : '';
 
@@ -860,7 +873,14 @@ class StockController extends Controller
             // KG opsional: kalau kolomnya tidak ada di Excel (atau kosong
             // di baris ini), anggap tidak ada perubahan kg (selisih_kg=0).
             $kgSebelum = $this->hitungKgTerpakaiSistem($cell);
-            $kgAktual = ($jumlahKgRaw !== null && $jumlahKgRaw !== '') ? (float) $jumlahKgRaw : $kgSebelum;
+            $kgAdaDiExcel = $jumlahKgRaw !== null && $jumlahKgRaw !== '';
+
+            if ($mode === 'tambah') {
+                // kg di Excel = kg tambahan di atas kg sistem
+                $kgAktual = $kgAdaDiExcel ? round($kgSebelum + (float) $jumlahKgRaw, 2) : $kgSebelum;
+            } else {
+                $kgAktual = $kgAdaDiExcel ? (float) $jumlahKgRaw : $kgSebelum;
+            }
             $selisihKg = round($kgAktual - $kgSebelum, 2);
 
             // Breakdown warna - semua opsional, default 0 kalau kolomnya
@@ -919,12 +939,13 @@ class StockController extends Controller
         ActivityLogger::log(
             'warehouse_stock',
             'update',
-            "{$user->employee_code} ({$user->name}) upload Excel penyesuaian stock: {$file->getClientOriginalName()} - {$berhasil} cell berhasil ({$terkunci} terkunci produk), ".count($dilewati).' dilewati',
+            "{$user->employee_code} ({$user->name}) upload Excel ".($mode === 'tambah' ? 'TAMBAH stock' : 'penyesuaian stock').": {$file->getClientOriginalName()} - {$berhasil} cell berhasil ({$terkunci} terkunci produk), ".count($dilewati).' dilewati',
             $user
         );
 
         return response()->json([
             'success'  => true,
+            'mode'     => $mode,
             'berhasil' => $berhasil,
             'terkunci' => $terkunci,
             'dilewati' => $dilewati,
