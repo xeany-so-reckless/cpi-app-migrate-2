@@ -353,13 +353,14 @@
                 <thead>
                     <tr>
                         <th>Kode Cell</th>
+                        <th>Nama Item</th>
                         <th class="num">Jumlah Bag</th>
                         <th class="num">Total Kg</th>
                         <th style="width:60px;"></th>
                     </tr>
                 </thead>
                 <tbody id="doCellTableBody">
-                    <tr><td colspan="4" class="empty-state">Belum ada Cell yang ditambahkan.</td></tr>
+                    <tr><td colspan="5" class="empty-state">Belum ada Cell yang ditambahkan.</td></tr>
                 </tbody>
             </table>
             <div class="summary-total">
@@ -997,11 +998,12 @@
         const tbody = document.getElementById('doCellTableBody');
 
         if (doCells.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="4" class="empty-state">Belum ada Cell yang ditambahkan.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="5" class="empty-state">Belum ada Cell yang ditambahkan.</td></tr>`;
         } else {
             tbody.innerHTML = doCells.map((c, idx) => `
                 <tr>
                     <td><span class="bag-chip">${c.kodeCell}</span>${doSaDetailHtml(c)}${doStatusHtml(c)}</td>
+                    <td>${escHtml(c.produkNama ?? 'Stock Adjustment')}</td>
                     <td class="num">${c.totalBag}</td>
                     <td class="num">${c.totalKg.toLocaleString('id-ID', {maximumFractionDigits:1})}</td>
                     <td>

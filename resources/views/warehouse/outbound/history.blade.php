@@ -456,7 +456,10 @@
         const cellsHtml = detail.cells.map(c => `
             <div class="detail-cell-block">
                 <div class="detail-cell-header">
-                    <span class="do-chip">${c.kodeCell}</span>
+                    <span>
+                        <span class="do-chip">${c.kodeCell}</span>
+                        <b style="margin-left:8px;">${pdfEsc([...new Set(c.bags.map(b => b.namaProduk).filter(Boolean))].join(', ') || 'Stock Adjustment')}</b>
+                    </span>
                     <span class="mono">${c.totalBag} Bag &middot; ${c.totalKg.toLocaleString('id-ID', {maximumFractionDigits:1})} Kg</span>
                 </div>
                 ${c.bags.map(b => `
