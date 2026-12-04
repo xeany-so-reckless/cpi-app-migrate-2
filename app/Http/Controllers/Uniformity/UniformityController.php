@@ -13,7 +13,18 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\View\View;
 use App\Models\LbPenerimaan;
 use App\Models\PurchaseOrder;
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\Chart\Axis;
+use PhpOffice\PhpSpreadsheet\Chart\Chart;
+use PhpOffice\PhpSpreadsheet\Chart\DataSeries;
+use PhpOffice\PhpSpreadsheet\Chart\DataSeriesValues;
+use PhpOffice\PhpSpreadsheet\Chart\Legend;
+use PhpOffice\PhpSpreadsheet\Chart\PlotArea;
+use PhpOffice\PhpSpreadsheet\Chart\Title;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Style\Alignment;
+use PhpOffice\PhpSpreadsheet\Style\Fill;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -137,7 +148,7 @@ class UniformityController extends Controller
      *
      * Kalau dua-duanya dikirim, "tanggal" yang menang (lebih spesifik).
      */
-        public function exportExcel(Request $request): StreamedResponse
+    public function exportExcel(Request $request): StreamedResponse
     {
         $tanggal = $request->query('tanggal');
         $bulan   = $request->query('bulan');
@@ -203,8 +214,6 @@ class UniformityController extends Controller
             $baris++;
         }
 
-        
-
         foreach (range('A', 'N') as $kolom) {
             $sheet->getColumnDimension($kolom)->setAutoSize(true);
         }
@@ -218,7 +227,18 @@ class UniformityController extends Controller
         ]);
     }
 
-        public function exportSamplesExcel(Request $request): StreamedResponse
+    /**
+     * Export sample per rit ke Excel (.xlsx) dengan 4 sheet:
+     *  1. Ringkasan          - rata-rata, SD, CV, Uniformity +-10%, Min, Max, n (rumus Excel)
+     *  2. Kurva Lonceng      - grafik per rit (batang = jumlah sampel per kelas 0,05;
+     *                          garis = kurva normal), 3 grafik per baris
+     *  3. Data Kurva         - tabel kelas 0,05 + jumlah sampel + kurva normal (rumus Excel)
+     *  4. Uniformity Samples - data mentah: Tanggal, No Rit, Asal Kandang, Sample 1..N
+     *
+     * Semua angka di sheet 1 & 3 berupa RUMUS yang menunjuk ke sheet 4,
+     * jadi kalau ada sample yang dikoreksi di Excel, kurvanya ikut berubah.
+     */
+    public function exportSamplesExcel(Request $request): StreamedResponse
     {
         $tanggal = $request->query('tanggal');
         $bulan   = $request->query('bulan');
@@ -228,67 +248,88 @@ class UniformityController extends Controller
         }])->orderBy('tanggal')->orderBy('no_rit');
 
         $namaFile = 'uniformity-samples.xlsx';
+        $labelPeriode = 'Semua Data';
 
         if ($tanggal) {
             $query->whereDate('tanggal', $tanggal);
             $namaFile = "uniformity-samples-{$tanggal}.xlsx";
+            $labelPeriode = $tanggal;
         } elseif ($bulan) {
             $query->whereYear('tanggal', substr($bulan, 0, 4))
                   ->whereMonth('tanggal', substr($bulan, 5, 2));
             $namaFile = "uniformity-samples-{$bulan}.xlsx";
+            $labelPeriode = $bulan;
         }
 
-        $rits = $query->get();
+        $data = $query->get()->map(fn ($r) => [
+            'tanggal'      => $r->tanggal->format('Y-m-d'),
+            'no_rit'       => $r->no_rit,
+            'asal_kandang' => $r->asal_kandang,
+            'samples'      => $r->samples->pluck('berat')->map(fn ($b) => (float) $b)->values()->all(),
+        ])->all();
 
-        // Cari jumlah sample terbanyak di antara semua rit yang di-export,
-        // supaya jumlah kolom "Sample ke-N" pas - tidak kurang, tidak lebih.
-        $maxSample = $rits->max(fn (UniformityRit $r) => $r->samples->count()) ?? 0;
-
-        $spreadsheet = new Spreadsheet();
-        $sheet = $spreadsheet->getActiveSheet();
-        $sheet->setTitle('Uniformity Samples');
-
-        // Header: 3 kolom identitas rit + kolom "Sample 1" s.d. "Sample {maxSample}"
-        $headers = ['Tanggal', 'No Rit', 'Asal Kandang'];
-        for ($i = 1; $i <= $maxSample; $i++) {
-            $headers[] = "Sample {$i}";
-        }
-        $sheet->fromArray($headers, null, 'A1');
-        $lastColumn = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex(count($headers));
-        $sheet->getStyle("A1:{$lastColumn}1")->getFont()->setBold(true);
-
-        $baris = 2;
-        foreach ($rits as $r) {
-            $beratPerSample = $r->samples->pluck('berat')->map(fn ($b) => (float) $b)->values()->all();
-
-            $row = [
-                $r->tanggal->format('Y-m-d'),
-                $r->no_rit,
-                $r->asal_kandang,
-            ];
-
-            // Isi kolom sample sesuai data rit ini; sisanya (kalau rit ini
-            // sample-nya lebih sedikit dari maxSample) dikosongkan.
-            for ($i = 0; $i < $maxSample; $i++) {
-                $row[] = $beratPerSample[$i] ?? null;
-            }
-
-            $sheet->fromArray($row, null, "A{$baris}");
-            $baris++;
-        }
-
-        foreach (range(1, count($headers)) as $colIndex) {
-            $colLetter = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($colIndex);
-            $sheet->getColumnDimension($colLetter)->setAutoSize(true);
-        }
+        $spreadsheet = $this->bangunWorkbookSamples($data, $labelPeriode);
 
         $writer = new Xlsx($spreadsheet);
+        $writer->setIncludeCharts(true);
 
-        return response()->streamDownload(function () use ($writer) {
-            $writer->save('php://output');
+        // Hitung nilai rumus di server supaya angka & grafik langsung tampil
+        // (termasuk di Protected View / preview). Prosesnya ~0,5 detik per rit,
+        // jadi untuk export besar dilewati: Excel menghitung sendiri saat file
+        // dibuka (fullCalcOnLoad), hasilnya sama.
+        @set_time_limit(180);
+        $writer->setPreCalculateFormulas(count($data) <= 30);
+
+        // Simpan ke file sementara dulu supaya XML grafiknya bisa dirapikan
+        // (lebar batang, jarak label) sebelum dikirim ke browser.
+        $tmp = tempnam(sys_get_temp_dir(), 'unif');
+        $writer->save($tmp);
+        $this->rapikanChartXlsx($tmp);
+
+        return response()->streamDownload(function () use ($tmp) {
+            readfile($tmp);
+            @unlink($tmp);
         }, $namaFile, [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         ]);
+    }
+
+    /**
+     * Data sample semua rit pada periode terpilih dalam SATU request,
+     * dipakai Lembar C (kurva lonceng) di PDF rekap.
+     * Filter sama dengan export Excel: tanggal=YYYY-MM-DD / bulan=YYYY-MM /
+     * tanpa filter = semua. "tanggal" menang kalau dua-duanya dikirim.
+     */
+    public function samplesBulk(Request $request): JsonResponse
+    {
+        $tanggal = $request->query('tanggal');
+        $bulan   = $request->query('bulan');
+
+        $query = UniformityRit::with(['samples' => function ($q) {
+            $q->orderBy('sample_index');
+        }])->orderBy('tanggal')->orderBy('no_rit');
+
+        if ($tanggal) {
+            $query->whereDate('tanggal', $tanggal);
+        } elseif ($bulan) {
+            $query->whereYear('tanggal', substr($bulan, 0, 4))
+                  ->whereMonth('tanggal', substr($bulan, 5, 2));
+        }
+
+        $data = $query->get()->map(fn (UniformityRit $r) => [
+            'tanggal'      => $r->tanggal->format('Y-m-d'),
+            'noRit'        => $r->no_rit,
+            'asalKandang'  => $r->asal_kandang,
+            'sizeMin'      => (float) $r->size_min,
+            'sizeMax'      => (float) $r->size_max,
+            'jumlahSample' => (int) $r->jumlah_sample,
+            'undersize'    => (float) $r->undersize_percent,
+            'sizeMasuk'    => (float) $r->size_masuk_percent,
+            'oversize'     => (float) $r->oversize_percent,
+            'samples'      => $r->samples->pluck('berat')->map(fn ($b) => (float) $b)->values(),
+        ]);
+
+        return response()->json($data);
     }
 
     /**
@@ -379,7 +420,7 @@ class UniformityController extends Controller
         ]);
     }
 
-        /**
+    /**
      * Daftar berat sample satu rit (urut sample_index), dipakai modal
      * Detail kurva lonceng di dashboard. Rit dicari lewat tanggal + no_rit
      * (kombinasi ini sudah dijamin unik oleh pengecekan di store()).
@@ -459,4 +500,349 @@ class UniformityController extends Controller
             'oversize'     => (float) $r->oversize_percent,
         ];
     }
+
+    // =====================================================================
+    // EXPORT SAMPLES EXCEL (helper)
+    // =====================================================================
+
+    private const KURVA_STEP = 0.05;
+
+    /**
+     * Bangun workbook 4 sheet. $rits = array of
+     * ['tanggal','no_rit','asal_kandang','samples' => float[]].
+     */
+    private function bangunWorkbookSamples(array $rits, string $labelPeriode): Spreadsheet
+    {
+        // Rit tanpa sample tidak bisa dihitung (rumus jadi #DIV/0!), lewati.
+        $rits = array_values(array_filter($rits, fn ($r) => count($r['samples']) > 0));
+        $jumlahRit = count($rits);
+
+        $maxSample = 0;
+        $semua = [];
+        foreach ($rits as $r) {
+            $maxSample = max($maxSample, count($r['samples']));
+            foreach ($r['samples'] as $v) {
+                $semua[] = $v;
+            }
+        }
+        $maxSample = max($maxSample, 1);
+
+        $kolomSampleAkhir = Coordinate::stringFromColumnIndex(3 + $maxSample); // D = kolom ke-4
+        $rngSampel = fn (int $baris) => "'Uniformity Samples'!\$D{$baris}:\${$kolomSampleAkhir}{$baris}";
+        $rngSampelAbs = fn (int $baris) => "'Uniformity Samples'!\$D\${$baris}:\${$kolomSampleAkhir}\${$baris}";
+
+        // Grid kelas dipakai bersama semua rit (rentang = seluruh data yang di-export)
+        $step = self::KURVA_STEP;
+        if (count($semua) > 0) {
+            $awal = round(floor(min($semua) / $step + 1e-9) * $step - $step, 2);
+            $akhir = round(ceil(max($semua) / $step - 1e-9) * $step + $step, 2);
+        } else {
+            $awal = 0.6;
+            $akhir = 0.65;
+        }
+        $jumlahKelas = max(1, (int) round(($akhir - $awal) / $step));
+
+        $spreadsheet = new Spreadsheet();
+        $wsRingkas = $spreadsheet->getActiveSheet();
+        $wsRingkas->setTitle('Ringkasan');
+        $wsKurva = $spreadsheet->createSheet();
+        $wsKurva->setTitle('Kurva Lonceng');
+        $wsData = $spreadsheet->createSheet();
+        $wsData->setTitle('Data Kurva');
+        $wsSample = $spreadsheet->createSheet();
+        $wsSample->setTitle('Uniformity Samples');
+
+        $headerStyle = [
+            'font' => ['name' => 'Arial', 'bold' => true, 'color' => ['rgb' => 'FFFFFF']],
+            'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => '1F4E78']],
+        ];
+
+        // ---------- Sheet 4: Uniformity Samples (data mentah) ----------
+        $headers = ['Tanggal', 'No Rit', 'Asal Kandang'];
+        for ($i = 1; $i <= $maxSample; $i++) {
+            $headers[] = "Sample {$i}";
+        }
+        $wsSample->fromArray($headers, null, 'A1');
+        $lastCol = Coordinate::stringFromColumnIndex(count($headers));
+        $wsSample->getStyle("A1:{$lastCol}1")->getFont()->setName('Arial')->setBold(true);
+
+        foreach ($rits as $i => $r) {
+            $baris = $i + 2;
+            $row = [$r['tanggal'], $r['no_rit'], $r['asal_kandang']];
+            for ($k = 0; $k < $maxSample; $k++) {
+                $row[] = $r['samples'][$k] ?? null;
+            }
+            $wsSample->fromArray($row, null, "A{$baris}");
+        }
+        foreach (range(1, count($headers)) as $colIndex) {
+            $wsSample->getColumnDimension(Coordinate::stringFromColumnIndex($colIndex))->setAutoSize(true);
+        }
+
+        // ---------- Sheet 1: Ringkasan ----------
+        $wsRingkas->fromArray([
+            'Tanggal', 'No Rit', 'Asal Kandang', 'Rata-rata', 'SD', 'CV (%)',
+            'Uniformity ±10% (%)', 'Min', 'Max', 'n',
+        ], null, 'A1');
+        $wsRingkas->getStyle('A1:J1')->applyFromArray($headerStyle);
+        $wsRingkas->getStyle('A1:J1')->getAlignment()
+            ->setHorizontal(Alignment::HORIZONTAL_CENTER)->setWrapText(true);
+        $wsRingkas->getRowDimension(1)->setRowHeight(32);
+
+        foreach ($rits as $i => $r) {
+            $b = $i + 2;
+            $rng = $rngSampel($b);
+            $wsRingkas->setCellValue("A{$b}", "='Uniformity Samples'!A{$b}");
+            $wsRingkas->setCellValue("B{$b}", "='Uniformity Samples'!B{$b}");
+            $wsRingkas->setCellValue("C{$b}", "='Uniformity Samples'!C{$b}");
+            $wsRingkas->setCellValue("D{$b}", "=AVERAGE({$rng})");
+            $wsRingkas->setCellValue("E{$b}", "=STDEV({$rng})");
+            $wsRingkas->setCellValue("F{$b}", "=E{$b}/D{$b}*100");
+            $wsRingkas->setCellValue("G{$b}", "=COUNTIFS({$rng},\">=\"&D{$b}*0.9,{$rng},\"<=\"&D{$b}*1.1)/J{$b}*100");
+            $wsRingkas->setCellValue("H{$b}", "=MIN({$rng})");
+            $wsRingkas->setCellValue("I{$b}", "=MAX({$rng})");
+            $wsRingkas->setCellValue("J{$b}", "=COUNT({$rng})");
+        }
+        $barisTerakhir = max(2, $jumlahRit + 1);
+        $wsRingkas->getStyle("A2:J{$barisTerakhir}")->getFont()->setName('Arial');
+        $wsRingkas->getStyle("D2:E{$barisTerakhir}")->getNumberFormat()->setFormatCode('0.000');
+        $wsRingkas->getStyle("F2:G{$barisTerakhir}")->getNumberFormat()->setFormatCode('0.0');
+        $wsRingkas->getStyle("H2:I{$barisTerakhir}")->getNumberFormat()->setFormatCode('0.00');
+        foreach (['A' => 12, 'B' => 9, 'C' => 22, 'D' => 11, 'E' => 9, 'F' => 9, 'G' => 14, 'H' => 8, 'I' => 8, 'J' => 6] as $kol => $w) {
+            $wsRingkas->getColumnDimension($kol)->setWidth($w);
+        }
+
+        $bNote = $barisTerakhir + 2;
+        $wsRingkas->setCellValue("A{$bNote}", 'Keterangan:');
+        $wsRingkas->getStyle("A{$bNote}")->getFont()->setName('Arial')->setBold(true)->setItalic(true);
+        $notes = [
+            'Rata-rata = rata-rata seluruh sampel tiap rit. SD = standar deviasi sampel. CV (%) = SD / rata-rata x 100 (makin kecil makin seragam).',
+            'Uniformity ±10% = persentase sampel yang nilainya berada dalam rentang rata-rata ±10% (makin besar makin seragam).',
+            "Sheet 'Data Kurva' memakai kelas 0,05 mulai " . number_format($awal, 2, ',', '') . ' (angka biru, bisa diubah). Kurva = distribusi normal dari rata-rata dan SD tiap rit.',
+        ];
+        foreach ($notes as $k => $teks) {
+            $bb = $bNote + 1 + $k;
+            $wsRingkas->setCellValue("A{$bb}", $teks);
+            $wsRingkas->getStyle("A{$bb}")->getFont()->setName('Arial')->setItalic(true);
+        }
+
+        // ---------- Sheet 3: Data Kurva ----------
+        $wsData->setCellValue('A1', 'Batas bawah');
+        $wsData->setCellValue('B1', 'Batas atas');
+        $wsData->setCellValue('C1', 'Titik tengah');
+        foreach ($rits as $k => $r) {
+            $kolJumlah = Coordinate::stringFromColumnIndex(4 + 2 * $k);
+            $kolNormal = Coordinate::stringFromColumnIndex(5 + 2 * $k);
+            $wsData->setCellValue("{$kolJumlah}1", "{$r['no_rit']} jumlah sampel");
+            $wsData->setCellValue("{$kolNormal}1", "{$r['no_rit']} kurva normal");
+        }
+        $kolDataAkhir = Coordinate::stringFromColumnIndex(max(5, 3 + 2 * $jumlahRit));
+        $wsData->getStyle("A1:{$kolDataAkhir}1")->applyFromArray($headerStyle);
+        $wsData->getStyle("D1:{$kolDataAkhir}1")->getAlignment()->setWrapText(true);
+        $wsData->getRowDimension(1)->setRowHeight(32);
+
+        $barisKelasAkhir = $jumlahKelas + 1;
+        for ($j = 0; $j < $jumlahKelas; $j++) {
+            $b = $j + 2;
+            if ($j === 0) {
+                $wsData->setCellValue("A{$b}", $awal); // input (biru), bisa diubah
+            } else {
+                $wsData->setCellValue("A{$b}", '=B' . ($b - 1));
+            }
+            $wsData->setCellValue("B{$b}", "=A{$b}+{$step}");
+            $wsData->setCellValue("C{$b}", "=(A{$b}+B{$b})/2");
+
+            foreach ($rits as $k => $r) {
+                $rr = $k + 2; // baris rit di Ringkasan & Uniformity Samples
+                $kolJumlah = Coordinate::stringFromColumnIndex(4 + 2 * $k);
+                $kolNormal = Coordinate::stringFromColumnIndex(5 + 2 * $k);
+                $rngAbs = $rngSampelAbs($rr);
+                $wsData->setCellValue(
+                    "{$kolJumlah}{$b}",
+                    "=COUNTIFS({$rngAbs},\">=\"&\$A{$b},{$rngAbs},\"<\"&\$B{$b})"
+                );
+                $wsData->setCellValue(
+                    "{$kolNormal}{$b}",
+                    "=NORMDIST(\$C{$b},Ringkasan!\$D\${$rr},Ringkasan!\$E\${$rr},FALSE)*Ringkasan!\$J\${$rr}*(\$B{$b}-\$A{$b})"
+                );
+            }
+        }
+        $wsData->getStyle("A2:{$kolDataAkhir}{$barisKelasAkhir}")->getFont()->setName('Arial');
+        $wsData->getStyle('A2')->getFont()->getColor()->setRGB('0000FF');
+        $wsData->getStyle("A2:B{$barisKelasAkhir}")->getNumberFormat()->setFormatCode('0.00');
+        $wsData->getStyle("C2:C{$barisKelasAkhir}")->getNumberFormat()->setFormatCode('0.000');
+        for ($k = 0; $k < $jumlahRit; $k++) {
+            $kolNormal = Coordinate::stringFromColumnIndex(5 + 2 * $k);
+            $wsData->getStyle("{$kolNormal}2:{$kolNormal}{$barisKelasAkhir}")->getNumberFormat()->setFormatCode('0.0');
+        }
+        foreach (range(1, max(5, 3 + 2 * $jumlahRit)) as $ci) {
+            $wsData->getColumnDimension(Coordinate::stringFromColumnIndex($ci))->setWidth(12);
+        }
+        $wsData->freezePane('D2');
+
+        // ---------- Sheet 2: Kurva Lonceng ----------
+        $wsKurva->setCellValue('A1', "Kurva Lonceng Uniformity - {$labelPeriode}");
+        $wsKurva->getStyle('A1')->getFont()->setName('Arial')->setBold(true)->setSize(14);
+        $wsKurva->setCellValue('A2', 'Batang = jumlah sampel per kelas 0,05. Garis = kurva normal. Lonceng sempit dan tinggi = seragam.');
+        $wsKurva->getStyle('A2')->getFont()->setName('Arial')->setItalic(true);
+
+        foreach ($rits as $k => $r) {
+            $kolJumlah = Coordinate::stringFromColumnIndex(4 + 2 * $k);
+            $kolNormal = Coordinate::stringFromColumnIndex(5 + 2 * $k);
+            $chart = $this->buatChartKurva(
+                "kurva_" . ($k + 1),
+                "{$r['no_rit']} - {$r['asal_kandang']}",
+                $kolJumlah,
+                $kolNormal,
+                $barisKelasAkhir,
+                $jumlahKelas
+            );
+
+            // 3 grafik per baris, tiap 17 baris (sama dengan contoh manager)
+            $grid = intdiv($k, 3);
+            $posisi = $k % 3;
+            $kolMulai = $posisi * 10;
+            $barisMulai = 4 + $grid * 17;
+            $chart->setTopLeftPosition(Coordinate::stringFromColumnIndex($kolMulai + 1) . $barisMulai);
+            $chart->setBottomRightPosition(
+                Coordinate::stringFromColumnIndex($kolMulai + 10) . ($barisMulai + 15),
+                10
+            );
+            $wsKurva->addChart($chart);
+        }
+
+        $spreadsheet->setActiveSheetIndex(0);
+
+        return $spreadsheet;
+    }
+
+    /**
+     * Satu grafik: batang biru muda (jumlah sampel per kelas) + garis merah
+     * halus (kurva normal), legend di bawah, judul sumbu "Nilai sampel" /
+     * "Jumlah sampel". Data diambil dari sheet 'Data Kurva'.
+     */
+    private function buatChartKurva(string $nama, string $judul, string $kolJumlah, string $kolNormal, int $barisAkhir, int $jumlahKelas): Chart
+    {
+        $ref = "'Data Kurva'!";
+
+        $kategori = [new DataSeriesValues(
+            DataSeriesValues::DATASERIES_TYPE_NUMBER, "{$ref}\$C\$2:\$C\${$barisAkhir}", '0.00', $jumlahKelas
+        )];
+
+        // Batang
+        $namaBatang = [new DataSeriesValues(
+            DataSeriesValues::DATASERIES_TYPE_STRING, "{$ref}\${$kolJumlah}\$1", null, 1
+        )];
+        $nilaiBatang = new DataSeriesValues(
+            DataSeriesValues::DATASERIES_TYPE_NUMBER, "{$ref}\${$kolJumlah}\$2:\${$kolJumlah}\${$barisAkhir}", null, $jumlahKelas
+        );
+        if (method_exists($nilaiBatang, 'setFillColor')) {
+            $nilaiBatang->setFillColor('9DC3E6');
+        }
+        $seriBatang = new DataSeries(
+            DataSeries::TYPE_BARCHART,
+            DataSeries::GROUPING_CLUSTERED,
+            [0],
+            $namaBatang,
+            $kategori,
+            [$nilaiBatang]
+        );
+        $seriBatang->setPlotDirection(DataSeries::DIRECTION_COL);
+
+        // Garis kurva normal
+        $namaGaris = [new DataSeriesValues(
+            DataSeriesValues::DATASERIES_TYPE_STRING, "{$ref}\${$kolNormal}\$1", null, 1
+        )];
+        $nilaiGaris = new DataSeriesValues(
+            DataSeriesValues::DATASERIES_TYPE_NUMBER, "{$ref}\${$kolNormal}\$2:\${$kolNormal}\${$barisAkhir}", null, $jumlahKelas
+        );
+        if (method_exists($nilaiGaris, 'setLineColorProperties')) {
+            $nilaiGaris->setLineColorProperties('C00000', null, 'srgbClr');
+        }
+        if (method_exists($nilaiGaris, 'setLineStyleProperties')) {
+            $nilaiGaris->setLineStyleProperties(1.75);
+        }
+        if (method_exists($nilaiGaris, 'setSmoothLine')) {
+            $nilaiGaris->setSmoothLine(true);
+        }
+        if (method_exists($nilaiGaris, 'setPointMarker')) {
+            $nilaiGaris->setPointMarker('none');
+        }
+        $seriGaris = new DataSeries(
+            DataSeries::TYPE_LINECHART,
+            DataSeries::GROUPING_STANDARD,
+            [1],
+            $namaGaris,
+            [new DataSeriesValues(
+                DataSeriesValues::DATASERIES_TYPE_NUMBER, "{$ref}\$C\$2:\$C\${$barisAkhir}", '0.00', $jumlahKelas
+            )],
+            [$nilaiGaris]
+        );
+        if (method_exists($seriGaris, 'setSmoothLine')) {
+            $seriGaris->setSmoothLine(true);
+        }
+
+        $xAxis = new Axis();
+        $xAxis->setAxisNumberProperties('0.00');
+
+        return new Chart(
+            $nama,
+            new Title($judul),
+            new Legend(Legend::POSITION_BOTTOM, null, false),
+            new PlotArea(null, [$seriBatang, $seriGaris]),
+            true,
+            DataSeries::EMPTY_AS_GAP,
+            new Title('Nilai sampel'),
+            new Title('Jumlah sampel'),
+            $xAxis
+        );
+    }
+
+    /**
+     * Rapikan XML grafik hasil PhpSpreadsheet supaya mirip contoh:
+     * batang rapat (gapWidth 10) dan label sumbu-X ditampilkan selang-seling.
+     * Kalau elemennya tidak ketemu (beda versi library), file dibiarkan apa adanya.
+     */
+    private function rapikanChartXlsx(string $path): void
+    {
+        $zip = new \ZipArchive();
+        if ($zip->open($path) !== true) {
+            return;
+        }
+
+        // Paksa Excel menghitung ulang semua rumus saat file dibuka
+        $wb = $zip->getFromName('xl/workbook.xml');
+        if ($wb !== false && strpos($wb, 'fullCalcOnLoad="0"') !== false) {
+            $zip->addFromString('xl/workbook.xml', str_replace('fullCalcOnLoad="0"', 'fullCalcOnLoad="1"', $wb));
+        }
+
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $nama = $zip->getNameIndex($i);
+            if (! preg_match('#^xl/charts/chart\d+\.xml$#', $nama)) {
+                continue;
+            }
+            $xml = $zip->getFromIndex($i);
+            if ($xml === false) {
+                continue;
+            }
+
+            $baru = preg_replace('#<c:gapWidth val="\d+"\s*/>#', '<c:gapWidth val="10"/>', $xml);
+
+            // label sumbu-X selang-seling (urutan skema: lblOffset -> tickLblSkip)
+            if (strpos($baru, 'tickLblSkip') === false) {
+                $baru = preg_replace(
+                    '#(<c:catAx>.*?<c:lblOffset val="\d+"\s*/>)#s',
+                    '$1<c:tickLblSkip val="2"/>',
+                    $baru,
+                    1
+                );
+            }
+
+            if ($baru !== null && $baru !== $xml) {
+                $zip->addFromString($nama, $baru);
+            }
+        }
+
+        $zip->close();
+    }
+
 }

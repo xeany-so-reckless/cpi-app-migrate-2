@@ -9,7 +9,7 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 
@@ -22,6 +22,7 @@
       }
       .pdf-mode { max-width: 790px !important; margin: 0 auto !important; padding: 10px !important; background: white;}
       .page-break { page-break-before: always; break-before: page; }
+      .avoid-break { page-break-inside: avoid; break-inside: avoid; }
     </style>
   </head>
   <body class="text-gray-800 antialiased p-4">
@@ -63,6 +64,12 @@
           </div>
           <div>
             <input type="date" id="rekap-filter-tanggal" onchange="loadRekap()" class="hidden border rounded-lg p-2 text-sm bg-white focus:ring-2 outline-none">
+          </div>
+          <div class="pb-2">
+            <label class="flex items-center gap-2 text-sm font-semibold text-gray-700 cursor-pointer select-none">
+              <input type="checkbox" id="opsi-kurva" onchange="loadRekap()" class="w-4 h-4 accent-blue-600">
+              <span>Sertakan kurva lonceng (Lembar C)</span>
+            </label>
           </div>
         </div>
 
@@ -139,35 +146,41 @@
           </table>
         </div>
 
-        <div id="pdf-footer-formal" class="hidden pt-8 grid grid-cols-2 gap-8 text-center text-xs font-medium text-gray-700">
-          <div>
-            <p class="mb-2">Dibuat Oleh:</p>
-            <div id="qr-tally-box" class="h-10 w-10 mx-auto mb-2 flex items-center justify-center relative">
-               <div id="qrcode-tally"></div>
-            </div>
+      </div>
 
-            <div class="mx-auto border-b w-48 border-gray-400 text-gray-900 font-bold" id="tally-sign-name">
-              M. DARUL CHOIRI
-            </div>
-            <p class="text-gray-400 text-[10px] mt-1">Tally Uniformity</p>
+      <!-- LEMBAR C: KURVA LONCENG PER RIT (hanya tampil bila checkbox dicentang) -->
+      <div id="pdf-halaman-C" class="hidden">
+        <div id="kurva-container"></div>
+      </div>
+
+      <!-- TANDA TANGAN: ditaruh paling akhir supaya selalu di halaman terakhir -->
+      <div id="pdf-footer-formal" class="avoid-break hidden pt-8 grid grid-cols-2 gap-8 text-center text-xs font-medium text-gray-700">
+        <div>
+          <p class="mb-2">Dibuat Oleh:</p>
+          <div id="qr-tally-box" class="h-10 w-10 mx-auto mb-2 flex items-center justify-center relative">
+             <div id="qrcode-tally"></div>
           </div>
 
-          <div>
-            <p class="mb-2">Diperiksa & Disetujui:</p>
-            <div id="qr-signature-box" class="h-10 w-10 mx-auto mb-2 flex items-center justify-center relative">
-               <div id="qrcode-container"></div>
-            </div>
+          <div class="mx-auto border-b w-48 border-gray-400 text-gray-900 font-bold" id="tally-sign-name">
+            M. DARUL CHOIRI
+          </div>
+          <p class="text-gray-400 text-[10px] mt-1">Tally Uniformity</p>
+        </div>
 
-            <div class="mx-auto border-b w-48 border-gray-400 text-gray-900 font-bold" id="qa-sign-name">
-              (Belum Diotorisasi)
-            </div>
-            <p class="text-gray-400 text-[10px] mt-1">Foreman/Forelady</p>
+        <div>
+          <p class="mb-2">Diperiksa & Disetujui:</p>
+          <div id="qr-signature-box" class="h-10 w-10 mx-auto mb-2 flex items-center justify-center relative">
+             <div id="qrcode-container"></div>
           </div>
 
-          <div class="col-span-2 text-left text-[10px] text-gray-400 mt-6 border-t border-gray-200 pt-2 italic">
-            * Dokumen dicetak pada: <span id="pdf-tanggal-cetak" class="font-mono text-gray-500">-</span>
+          <div class="mx-auto border-b w-48 border-gray-400 text-gray-900 font-bold" id="qa-sign-name">
+            (Belum Diotorisasi)
           </div>
+          <p class="text-gray-400 text-[10px] mt-1">Foreman/Forelady</p>
+        </div>
 
+        <div class="col-span-2 text-left text-[10px] text-gray-400 mt-6 border-t border-gray-200 pt-2 italic">
+          * Dokumen dicetak pada: <span id="pdf-tanggal-cetak" class="font-mono text-gray-500">-</span>
         </div>
 
       </div>
@@ -178,6 +191,8 @@
 
       let myChart = null;
       let cacheDataDashboardGlobal = [];
+      let chartKurvaList = [];
+      let tokenKurva = 0;
 
       async function apiFetch(url, options = {}) {
         const response = await fetch(url, {
@@ -194,6 +209,10 @@
           throw new Error(data.message || 'Terjadi kesalahan pada server.');
         }
         return data;
+      }
+
+      function esc(s) {
+        return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
       }
 
       window.addEventListener('DOMContentLoaded', async () => {
@@ -286,6 +305,9 @@
         const tbody = document.getElementById('rekap-table-body');
         tbody.innerHTML = '<tr><td colspan="4" class="text-center py-6 text-gray-400">Mengkalkulasi ulang...</td></tr>';
 
+        // Lembar C (kurva lonceng) dimuat terpisah; tidak menghalangi Lembar A & B
+        muatKurvaRekap(jenis, tglTerpilih);
+
         let backendJenis = (jenis === "bulanan") ? "bulanan" : "harian";
 
         let data;
@@ -371,6 +393,204 @@
         myChart = new Chart(ctx, { type: 'bar', data: { labels: labels, datasets: [{ label: 'Undersize (%)', data: underData, backgroundColor: 'rgba(239, 68, 68, 0.85)' }, { label: 'Size Masuk (%)', data: masukData, backgroundColor: 'rgba(22, 163, 74, 0.85)' }, { label: 'Oversize (%)', data: overData, backgroundColor: 'rgba(202, 138, 4, 0.85)' }] }, options: { responsive: true, maintainAspectRatio: false, animation: false, scales: { y: { beginAtZero: true, max: 100 } } } });
       }
 
+      // ================= LEMBAR C: KURVA LONCENG PER RIT =================
+      // Logika kurva sama dengan gambarKurva() di halaman dashboard
+      // (index.blade.php) dan hitungKurva() di UniformityController.
+      // Kalau rumus diubah, ubah di ketiga tempat.
+
+      const pluginAreaSize = {
+        id: 'areaSize',
+        beforeDatasetsDraw(chart, args, opts) {
+          if (!opts || !opts.sizeMin || !opts.sizeMax) return;
+          const { ctx, chartArea: { top, bottom, left, right }, scales: { x } } = chart;
+          const px = v => Math.min(right, Math.max(left, x.getPixelForValue((v - opts.minEdge) / opts.step - 0.5)));
+          const xMin = px(opts.sizeMin), xMax = px(opts.sizeMax);
+          ctx.save();
+          ctx.fillStyle = 'rgba(239,68,68,0.10)';  ctx.fillRect(left, top, xMin - left, bottom - top);
+          ctx.fillStyle = 'rgba(34,197,94,0.10)';  ctx.fillRect(xMin, top, xMax - xMin, bottom - top);
+          ctx.fillStyle = 'rgba(234,179,8,0.12)';  ctx.fillRect(xMax, top, right - xMax, bottom - top);
+          ctx.restore();
+        },
+        afterDatasetsDraw(chart, args, opts) {
+          if (!opts || !opts.sizeMin || !opts.sizeMax) return;
+          const { ctx, chartArea: { top, bottom, left, right }, scales: { x } } = chart;
+          const px = v => x.getPixelForValue((v - opts.minEdge) / opts.step - 0.5);
+          ctx.save();
+          ctx.setLineDash([6, 4]); ctx.lineWidth = 1.5; ctx.strokeStyle = '#374151';
+          ctx.font = '11px Inter, sans-serif'; ctx.fillStyle = '#374151';
+          [['Min ', opts.sizeMin], ['Max ', opts.sizeMax]].forEach(([label, v]) => {
+            const xx = px(v);
+            if (xx < left || xx > right) return;
+            ctx.beginPath(); ctx.moveTo(xx, top); ctx.lineTo(xx, bottom); ctx.stroke();
+            ctx.textAlign = label === 'Min ' ? 'right' : 'left';
+            ctx.fillText(label + v.toFixed(2), xx + (label === 'Min ' ? -4 : 4), top + 12);
+          });
+          ctx.restore();
+        }
+      };
+
+      function statKurva(samples) {
+        const n = samples.length;
+        const mean = samples.reduce((a, b) => a + b, 0) / n;
+        const sd = n > 1 ? Math.sqrt(samples.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1)) : 0;
+        const cv = mean > 0 ? (sd / mean) * 100 : 0;
+        return { n, mean, sd, cv };
+      }
+
+      function gambarKurvaRekap(canvas, samples, sizeMin, sizeMax) {
+        const { n, mean, sd } = statKurva(samples);
+
+        const step = 0.05;
+        const r2 = v => Math.round(v * 1000) / 1000;
+        const lo = Math.min(Math.min(...samples), sizeMin > 0 ? sizeMin : Infinity);
+        const hi = Math.max(Math.max(...samples), sizeMax > 0 ? sizeMax : -Infinity);
+        const minEdge = r2(Math.floor((lo - step) / step) * step);
+        const maxEdge = r2(Math.ceil((hi + step) / step) * step);
+        const jumlahKelas = Math.round((maxEdge - minEdge) / step);
+
+        const labels = [], counts = new Array(jumlahKelas).fill(0), normal = [];
+        for (let i = 0; i < jumlahKelas; i++) {
+          const mid = minEdge + step * i + step / 2;
+          labels.push(mid.toFixed(2));
+          normal.push(sd > 0
+            ? n * step * Math.exp(-0.5 * ((mid - mean) / sd) ** 2) / (sd * Math.sqrt(2 * Math.PI))
+            : 0);
+        }
+        samples.forEach(v => {
+          let idx = Math.floor((v - minEdge) / step + 1e-9);
+          idx = Math.min(jumlahKelas - 1, Math.max(0, idx));
+          counts[idx]++;
+        });
+
+        return new Chart(canvas, {
+          data: {
+            labels,
+            datasets: [
+              { type: 'bar', label: 'Jumlah sample', data: counts, backgroundColor: 'rgba(59,130,246,0.55)', borderColor: 'rgba(59,130,246,0.9)', borderWidth: 1, categoryPercentage: 1, barPercentage: 0.95, order: 2 },
+              { type: 'line', label: 'Kurva normal', data: normal, borderColor: '#dc2626', borderWidth: 2.5, pointRadius: 0, tension: 0.4, order: 1 }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            animation: false,
+            plugins: {
+              legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 10 } } },
+              areaSize: { sizeMin, sizeMax, minEdge, step }
+            },
+            scales: {
+              x: { title: { display: true, text: 'Berat sample (kg)', font: { size: 10 } }, ticks: { maxRotation: 60, autoSkip: true, maxTicksLimit: 18, font: { size: 9 } }, grid: { display: false } },
+              y: { title: { display: true, text: 'Jumlah sample', font: { size: 10 } }, beginAtZero: true, ticks: { precision: 0, font: { size: 9 } } }
+            }
+          },
+          plugins: [pluginAreaSize]
+        });
+      }
+
+      function hancurkanKurvaRekap() {
+        chartKurvaList.forEach(c => c.destroy());
+        chartKurvaList = [];
+      }
+
+      async function muatKurvaRekap(jenis, tglTerpilih) {
+        const section = document.getElementById('pdf-halaman-C');
+        const wrap = document.getElementById('kurva-container');
+        const cek = document.getElementById('opsi-kurva');
+        const token = ++tokenKurva;
+
+        hancurkanKurvaRekap();
+
+        if (!cek.checked) {
+          section.classList.add('hidden');
+          wrap.innerHTML = '';
+          return;
+        }
+
+        // Filter sama dengan Lembar A: pilih_hari -> tanggal, bulanan -> bulan
+        // dari tanggal terpilih (default hari ini), semua_hari -> tanpa filter.
+        const params = new URLSearchParams();
+        if (jenis === 'pilih_hari' && tglTerpilih) {
+          params.set('tanggal', tglTerpilih);
+        } else if (jenis === 'bulanan') {
+          params.set('bulan', (tglTerpilih || new Date().toISOString().substring(0, 10)).substring(0, 7));
+        }
+
+        let rits;
+        try {
+          rits = await apiFetch(`{{ route('uniformity.rits.samples-bulk') }}?${params.toString()}`);
+        } catch (err) {
+          if (token !== tokenKurva) return;
+          section.classList.remove('hidden');
+          wrap.innerHTML = `<div class="text-center py-6 text-red-500 text-xs">Gagal memuat kurva lonceng: ${esc(err.message)}</div>`;
+          return;
+        }
+        if (token !== tokenKurva) return; // ada permintaan lebih baru
+
+        rits = (rits || []).filter(r => r.samples && r.samples.length > 0);
+        if (rits.length === 0) {
+          section.classList.add('hidden');
+          wrap.innerHTML = '';
+          return;
+        }
+
+        if (rits.length > 40 && !confirm(`Ada ${rits.length} rit pada periode ini, jadi PDF bisa sangat panjang dan lama diproses. Lanjutkan memuat kurva?`)) {
+          cek.checked = false;
+          section.classList.add('hidden');
+          wrap.innerHTML = '';
+          return;
+        }
+
+        // 2 grafik per halaman A4. Tiap pasangan = 1 blok .page-break.
+        let html = '';
+        for (let i = 0; i < rits.length; i += 2) {
+          html += `<div class="page-break space-y-4 pt-4">`;
+          if (i === 0) {
+            html += `
+              <div class="bg-gray-800 text-white px-4 py-2 rounded-lg">
+                <h3 class="text-xs font-bold uppercase tracking-wider">LEMBAR C: KURVA LONCENG PER RIT</h3>
+              </div>
+              <p class="text-[10px] text-gray-500 leading-relaxed">
+                Batang biru = jumlah sample per kelas 0,05 kg. Garis merah = kurva normal dari rata-rata dan SD.
+                Garis putus-putus = Size Min dan Size Max; area merah = undersize, hijau = size masuk, kuning = oversize.
+              </p>`;
+          }
+          for (let j = i; j < Math.min(i + 2, rits.length); j++) {
+            const r = rits[j];
+            const s = statKurva(r.samples);
+            const box = (label, val, warna) => `
+              <div class="bg-gray-50 rounded-lg p-1.5 border border-gray-100">
+                <span class="block text-[9px] uppercase font-bold ${warna}">${label}</span>
+                <span class="text-sm font-bold text-gray-800">${val}</span>
+              </div>`;
+            html += `
+              <div class="avoid-break border border-gray-200 rounded-xl p-3 bg-white">
+                <div class="flex justify-between items-baseline gap-2">
+                  <h4 class="text-sm font-bold text-gray-900">${esc(r.noRit)} - ${esc(r.asalKandang)}</h4>
+                  <span class="text-[10px] text-gray-500">${esc(r.tanggal)} | Size ${r.sizeMin.toFixed(2)} - ${r.sizeMax.toFixed(2)} kg | ${r.samples.length} sample</span>
+                </div>
+                <div class="grid grid-cols-6 gap-2 text-center my-2">
+                  ${box('Rata-rata', s.mean.toFixed(3), 'text-gray-400')}
+                  ${box('SD', s.sd.toFixed(3), 'text-gray-400')}
+                  ${box('CV', s.cv.toFixed(1) + '%', 'text-gray-400')}
+                  ${box('Under', bersihkanDanFormatPersen(r.undersize).toFixed(1) + '%', 'text-red-500')}
+                  ${box('Masuk', bersihkanDanFormatPersen(r.sizeMasuk).toFixed(1) + '%', 'text-green-600')}
+                  ${box('Over', bersihkanDanFormatPersen(r.oversize).toFixed(1) + '%', 'text-yellow-600')}
+                </div>
+                <div class="relative w-full h-[280px]"><canvas id="kurva-c-${j}"></canvas></div>
+              </div>`;
+          }
+          html += `</div>`;
+        }
+
+        wrap.innerHTML = html;
+        section.classList.remove('hidden');
+
+        rits.forEach((r, j) => {
+          const canvas = document.getElementById(`kurva-c-${j}`);
+          if (canvas) chartKurvaList.push(gambarKurvaRekap(canvas, r.samples, r.sizeMin || 0, r.sizeMax || 0));
+        });
+      }
+
       function downloadPdfLaporan() {
         const jenis = document.getElementById('rekap-jenis').value;
         const tglTerpilih = document.getElementById('rekap-filter-tanggal').value;
@@ -392,8 +612,9 @@
         document.getElementById('link-kembali').classList.add('hidden');
         elemenKonten.classList.add('pdf-mode');
         if (myChart) myChart.resize();
+        chartKurvaList.forEach(c => c.resize());
 
-        const opsi = { margin: [0.4, 0.4, 0.4, 0.4], filename: `${penamaanFile}.pdf`, image: { type: 'jpeg', quality: 0.98 }, html2canvas: { scale: 2, useCORS: true, logging: false }, jsPDF: { unit: 'in', format: 'a4', orientation: 'portrait' }, pagebreak: { mode: ['css', 'legacy'], before: '.page-break' } };
+        const opsi = { margin: [0.4, 0.4, 0.4, 0.4], filename: `${penamaanFile}.pdf`, image: { type: 'jpeg', quality: 0.98 }, html2canvas: { scale: 2, useCORS: true, logging: false }, jsPDF: { unit: 'in', format: 'a4', orientation: 'portrait' }, pagebreak: { mode: ['css', 'legacy'], before: '.page-break', avoid: '.avoid-break' } };
 
         setTimeout(() => {
           html2pdf().set(opsi).from(elemenKonten).save().then(() => {
@@ -403,6 +624,7 @@
             document.getElementById('link-kembali').classList.remove('hidden');
             elemenKonten.classList.remove('pdf-mode');
             if (myChart) myChart.resize();
+            chartKurvaList.forEach(c => c.resize());
             btn.disabled = false; btn.innerHTML = originalText;
           }).catch(err => { alert("Gagal memproses file PDF: " + err); btn.disabled = false; btn.innerHTML = originalText; });
         }, 500);
