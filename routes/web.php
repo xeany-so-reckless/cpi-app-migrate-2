@@ -157,6 +157,7 @@ Route::prefix('serah-terima')->name('serahterima.')->group(function () {
         Route::get('/cells', [SerahTerimaController::class, 'listCells'])->name('cells.index');
         Route::post('/cell-reservations', [SerahTerimaController::class, 'storeCellReservation'])->name('cell-reservations.store');
         Route::get('/cell-reservations', [SerahTerimaController::class, 'listCellReservations'])->name('cell-reservations.index');
+        Route::delete('/cell-reservations/{reservation}', [SerahTerimaController::class, 'cancelCellReservation'])->name('cell-reservations.cancel');
 
         Route::post('/batches', [SerahTerimaController::class, 'store'])->name('batches.store');
         Route::put('/batches/{batch}', [SerahTerimaController::class, 'update'])->name('batches.update');

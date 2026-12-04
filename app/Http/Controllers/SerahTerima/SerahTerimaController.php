@@ -272,6 +272,60 @@ class SerahTerimaController extends Controller
     }
 
     /**
+ * BARU - Admin Gudang membatalkan reservasi Cell yang masih PENDING
+ * (mis. TWH salah pilih Cell). Reservasi yang sudah USED tidak bisa
+ * dibatalkan lewat sini. Kapasitas Cell kembali otomatis karena
+ * sisaKapasitas() hanya menghitung reservasi PENDING.
+ */
+public function cancelCellReservation(Request $request, CellReservation $reservation): JsonResponse
+{
+    $this->authorizeRole($request, ['admin_gudang'], 'delete');
+
+    $user = $request->user('tally');
+
+    $hasil = DB::transaction(function () use ($reservation) {
+        // Lock + baca ulang status di dalam transaksi, cegah balapan
+        // dengan TPR yang sedang menyimpan batch dari reservasi yang sama.
+        $r = CellReservation::with('cell')
+            ->where('id', $reservation->id)
+            ->lockForUpdate()
+            ->firstOrFail();
+
+        if ($r->status !== 'PENDING') {
+            return ['ok' => false, 'status' => $r->status];
+        }
+
+        $r->update(['status' => 'CANCELLED']);
+
+        return [
+            'ok'        => true,
+            'kode_cell' => $r->cell->kode_cell,
+            'max_bag'   => $r->max_bag_allowed,
+        ];
+    });
+
+    if (! $hasil['ok']) {
+        $this->catatLog(
+            'delete',
+            "DITOLAK: {$user->employee_code} ({$user->name}) mencoba membatalkan reservasi #{$reservation->id} tapi statusnya sudah {$hasil['status']}",
+            $user
+        );
+
+        return response()->json([
+            'message' => 'Reservasi ini sudah tidak bisa dibatalkan karena sudah dipakai Tally Produksi atau sudah dibatalkan.',
+        ], 422);
+    }
+
+    $this->catatLog(
+        'delete',
+        "{$user->employee_code} ({$user->name}) membatalkan reservasi Cell {$hasil['kode_cell']} (maks {$hasil['max_bag']} bag)",
+        $user
+    );
+
+    return response()->json(['success' => true]);
+}
+
+    /**
      * Menggantikan saveDataTallyProduksi() di code.gs.
      * REVISI STEP 7: validasi produk-cell sekarang pakai
      * Cell::bisaMenerimaProduk() (lock dinamis per kode produk), bukan

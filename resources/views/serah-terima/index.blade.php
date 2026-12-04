@@ -293,7 +293,7 @@
         ];
         $activeRole = collect(array_keys($roleLabels))->first(fn ($r) => $currentUser->hasRole($r));
         $roleLabel = $roleLabels[$activeRole] ?? $activeRole;
-        $showLeftPanel = $currentUser->hasAnyRole(['tally_produksi', 'supervisor', 'tally_gudang']);
+        $showLeftPanel = $currentUser->hasAnyRole(['tally_produksi', 'supervisor', 'tally_gudang', 'admin_gudang']);
     @endphp
 
     <nav class="navbar navbar-custom px-4 py-3 d-flex justify-content-between no-print">
@@ -392,6 +392,23 @@
                     <hr>
                     <h6 class="fw-bold text-secondary" style="font-size: 12px;">Reservasi Menunggu Dipakai TPR</h6>
                     <div id="pendingReservationsList">
+                        <p class="text-muted small">Memuat...</p>
+                    </div>
+                </div>
+                @endif
+
+                @if ($currentUser->hasRole('admin_gudang'))
+                <div class="card p-3 shadow-sm mb-3">
+                    <h5 class="fw-bold">Batalkan Reservasi Cell</h5>
+                    <p class="text-muted small mb-3" style="font-size: 11.5px;">
+                        Dipakai kalau Tally Gudang salah input reservasi. Hanya reservasi yang belum dipakai Tally Produksi yang bisa dibatalkan.
+                    </p>
+
+                    <button class="btn btn-outline-primary w-100 fw-bold btn-sm mb-2" onclick="loadAdminReservationsList()">
+                        <i class="fa-solid fa-arrows-rotate me-1"></i> Refresh
+                    </button>
+
+                    <div id="adminReservationsList">
                         <p class="text-muted small">Memuat...</p>
                     </div>
                 </div>
@@ -517,6 +534,10 @@
                 loadWhCellOptions();
                 loadPendingReservationsList();
             }
+
+            if (currentUser.role === 'admin_gudang') {
+                loadAdminReservationsList();
+            }
         });
 
         function handleMainFormEnter(event, nextElementId) {
@@ -624,6 +645,76 @@ document.addEventListener('click', (e) => {
                 `).join('');
             } catch (err) {
                 container.innerHTML = `<p class="text-danger small">Gagal memuat: ${err.message}</p>`;
+            }
+        }
+
+                // ============ BATALKAN RESERVASI - SISI ADMIN GUDANG ============
+
+        async function loadAdminReservationsList() {
+            const container = document.getElementById('adminReservationsList');
+            if (!container) return;
+            try {
+                const list = await apiFetch(`/serah-terima/cell-reservations`);
+                if (list.length === 0) {
+                    container.innerHTML = `<p class="text-muted small">Tidak ada reservasi yang menunggu.</p>`;
+                    return;
+                }
+                container.innerHTML = list.map(r => `
+                    <div class="reservation-item d-flex justify-content-between align-items-center gap-2">
+                        <div>
+                            <span class="cell-chip">${r.kode_cell}</span>
+                            <b>Maks ${r.max_bag_allowed} Bag</b>
+                            <div class="text-muted" style="font-size:10px;">oleh ${r.dibuat_oleh} &middot; ${r.dibuat_pada}</div>
+                        </div>
+                        <button class="btn btn-outline-danger btn-sm fw-bold" onclick="batalkanReservasi(${r.id}, '${r.kode_cell}')">Batalkan</button>
+                    </div>
+                `).join('');
+            } catch (err) {
+                container.innerHTML = `<p class="text-danger small">Gagal memuat: ${err.message}</p>`;
+            }
+        }
+
+        async function batalkanReservasi(id, kodeCell) {
+            const result = await Swal.fire({
+                title: '<span style="font-size:24px;font-weight:700;">Batalkan Reservasi?</span>',
+                html: `<div style="font-size:15px;color:#6b7280;margin-top:8px;">
+                        Reservasi Cell <b style="color:#000;">${kodeCell}</b> akan dibatalkan dan kapasitasnya kembali.
+                       </div>`,
+                icon: 'warning',
+                width: 430,
+                showCancelButton: true,
+                reverseButtons: true,
+                confirmButtonText: 'Ya, Batalkan',
+                cancelButtonText: 'Tidak',
+                confirmButtonColor: '#dc3545',
+                cancelButtonColor: '#64748b',
+                customClass: {
+                    popup: 'modern-popup',
+                    confirmButton: 'modern-confirm-btn',
+                    cancelButton: 'modern-cancel-btn',
+                },
+            });
+            if (!result.isConfirmed) return;
+
+            try {
+                await apiFetch(`/serah-terima/cell-reservations/${id}`, { method: 'DELETE' });
+                await Swal.fire({
+                    title: 'Dibatalkan!',
+                    html: `<div style="font-size:15px;color:#6b7280;">Reservasi Cell ${kodeCell} berhasil dibatalkan.</div>`,
+                    icon: 'success',
+                    confirmButtonColor: '#0f7a3d',
+                    customClass: { popup: 'modern-popup', confirmButton: 'modern-confirm-btn' },
+                });
+            } catch (err) {
+                await Swal.fire({
+                    title: 'Gagal Membatalkan',
+                    html: `<div style="font-size:15px;color:#6b7280;">${err.message}</div>`,
+                    icon: 'error',
+                    confirmButtonColor: '#dc3545',
+                    customClass: { popup: 'modern-popup', confirmButton: 'modern-confirm-btn' },
+                });
+            } finally {
+                loadAdminReservationsList();
             }
         }
 
@@ -1366,6 +1457,9 @@ if (d.maxBagAllowed) {
                 if (currentUser.role === 'tally_gudang') {
                     loadWhCellOptions();
                     loadPendingReservationsList();
+                }
+                if (currentUser.role === 'admin_gudang') {
+                    loadAdminReservationsList();
                 }
             }
         }, 30000);
