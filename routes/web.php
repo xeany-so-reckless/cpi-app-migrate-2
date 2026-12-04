@@ -198,6 +198,7 @@ Route::prefix('uniformity')->name('uniformity.')->group(function () {
     Route::get('/export-excel', [UniformityController::class, 'exportExcel'])->name('export-excel'); // ← TAMBAHAN
     Route::get('/export-samples-excel', [UniformityController::class, 'exportSamplesExcel'])->name('export-samples-excel');
     Route::post('/verify-pin', [UniformityController::class, 'verifyPin'])->name('verify-pin');
+    Route::get('/rits/samples', [UniformityController::class, 'samples'])->name('rits.samples');
     Route::post('/rits', [UniformityController::class, 'store'])->name('rits.store');
     Route::post('/verify-signature', [UniformityController::class, 'verifySignature'])->name('verify-signature');
 });

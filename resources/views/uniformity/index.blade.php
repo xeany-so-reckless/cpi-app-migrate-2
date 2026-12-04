@@ -7,6 +7,7 @@
     <title>Uniformity Apps</title>
     @include('partials.favicon')
     <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <style>
@@ -213,11 +214,48 @@
 
     </main>
 
+    <!-- MODAL DETAIL KURVA LONCENG -->
+    <div id="modal-kurva" class="hidden fixed inset-0 z-[60] bg-black/50 flex items-center justify-center p-4" onclick="if(event.target===this) tutupModalKurva()">
+      <div class="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[92vh] overflow-y-auto">
+        <div class="flex justify-between items-start px-6 py-4 border-b border-gray-200">
+          <div>
+            <h2 id="kurva-judul" class="text-lg font-bold text-gray-900">Detail Rit</h2>
+            <p id="kurva-subjudul" class="text-xs text-gray-500 mt-0.5"></p>
+          </div>
+          <button type="button" onclick="tutupModalKurva()" class="text-gray-400 hover:text-gray-700 text-2xl leading-none px-2">&times;</button>
+        </div>
+
+        <div class="px-6 py-4 space-y-4">
+          <div class="grid grid-cols-3 md:grid-cols-6 gap-3 text-center">
+            <div class="bg-gray-50 rounded-lg p-2.5 border border-gray-100"><span class="block text-[10px] uppercase font-bold text-gray-400">Rata-rata</span><span id="kurva-mean" class="text-base font-bold text-gray-800">-</span></div>
+            <div class="bg-gray-50 rounded-lg p-2.5 border border-gray-100"><span class="block text-[10px] uppercase font-bold text-gray-400">SD</span><span id="kurva-sd" class="text-base font-bold text-gray-800">-</span></div>
+            <div class="bg-gray-50 rounded-lg p-2.5 border border-gray-100"><span class="block text-[10px] uppercase font-bold text-gray-400">CV</span><span id="kurva-cv" class="text-base font-bold text-gray-800">-</span></div>
+            <div class="bg-red-50 rounded-lg p-2.5 border border-red-100"><span class="block text-[10px] uppercase font-bold text-red-400">Undersize</span><span id="kurva-under" class="text-base font-bold text-red-500">-</span></div>
+            <div class="bg-green-50 rounded-lg p-2.5 border border-green-100"><span class="block text-[10px] uppercase font-bold text-green-500">Size Masuk</span><span id="kurva-masuk" class="text-base font-bold text-green-600">-</span></div>
+            <div class="bg-yellow-50 rounded-lg p-2.5 border border-yellow-100"><span class="block text-[10px] uppercase font-bold text-yellow-500">Oversize</span><span id="kurva-over" class="text-base font-bold text-yellow-600">-</span></div>
+          </div>
+
+          <div id="kurva-status" class="text-center text-sm text-gray-400 py-10">Memuat data sample...</div>
+          <div id="kurva-wrap" class="hidden relative h-80">
+            <canvas id="kurva-canvas"></canvas>
+          </div>
+
+          <p class="text-[11px] text-gray-500 leading-relaxed">
+            Batang biru = jumlah sample per kelas 0,05 kg. Garis merah = kurva normal dari rata-rata dan SD.
+            Garis putus-putus = Size Min dan Size Max; area merah di kiri Size Min (undersize), hijau di antaranya (size masuk), kuning di kanan Size Max (oversize).
+            Kurva sempit dan tinggi berarti ukuran seragam.
+          </p>
+        </div>
+      </div>
+    </div>
+
     <script>
       const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
 
       let daftarDataTemporer = [];
       let isAuthorized = false;
+      let dataDashboard = [];
+      let chartKurva = null;
 
       async function apiFetch(url, options = {}) {
         const response = await fetch(url, {
@@ -691,6 +729,140 @@ function exportExcelSamples() {
   window.location.href = '{{ route('uniformity.export-samples-excel') }}?' + params.toString();
 }
 
+      // -- DETAIL KURVA LONCENG --
+      const pluginAreaSize = {
+        id: 'areaSize',
+        beforeDatasetsDraw(chart, args, opts) {
+          if (!opts || !opts.sizeMin || !opts.sizeMax) return;
+          const { ctx, chartArea: { top, bottom, left, right }, scales: { x } } = chart;
+          const px = v => Math.min(right, Math.max(left, x.getPixelForValue((v - opts.minEdge) / opts.step - 0.5)));
+          const xMin = px(opts.sizeMin), xMax = px(opts.sizeMax);
+          ctx.save();
+          ctx.fillStyle = 'rgba(239,68,68,0.10)';  ctx.fillRect(left, top, xMin - left, bottom - top);
+          ctx.fillStyle = 'rgba(34,197,94,0.10)';  ctx.fillRect(xMin, top, xMax - xMin, bottom - top);
+          ctx.fillStyle = 'rgba(234,179,8,0.12)';  ctx.fillRect(xMax, top, right - xMax, bottom - top);
+          ctx.restore();
+        },
+        afterDatasetsDraw(chart, args, opts) {
+          if (!opts || !opts.sizeMin || !opts.sizeMax) return;
+          const { ctx, chartArea: { top, bottom, left, right }, scales: { x } } = chart;
+          const px = v => x.getPixelForValue((v - opts.minEdge) / opts.step - 0.5);
+          ctx.save();
+          ctx.setLineDash([6, 4]); ctx.lineWidth = 1.5; ctx.strokeStyle = '#374151';
+          ctx.font = '11px Inter, sans-serif'; ctx.fillStyle = '#374151';
+          [['Min ', opts.sizeMin], ['Max ', opts.sizeMax]].forEach(([label, v]) => {
+            const xx = px(v);
+            if (xx < left || xx > right) return;
+            ctx.beginPath(); ctx.moveTo(xx, top); ctx.lineTo(xx, bottom); ctx.stroke();
+            ctx.textAlign = label === 'Min ' ? 'right' : 'left';
+            ctx.fillText(label + v.toFixed(2), xx + (label === 'Min ' ? -4 : 4), top + 12);
+          });
+          ctx.restore();
+        }
+      };
+
+      function tutupModalKurva() {
+        document.getElementById('modal-kurva').classList.add('hidden');
+        if (chartKurva) { chartKurva.destroy(); chartKurva = null; }
+      }
+
+      document.addEventListener('keydown', e => { if (e.key === 'Escape') tutupModalKurva(); });
+
+      async function bukaDetailKurva(btn) {
+        const tanggal = btn.dataset.tanggal;
+        const noRit = btn.dataset.rit;
+        const row = dataDashboard.find(r => r.tanggal === tanggal && r.noRit === noRit);
+        if (!row) return;
+
+        document.getElementById('kurva-judul').innerText = `${row.noRit} - ${row.asalKandang}`;
+        document.getElementById('kurva-subjudul').innerText =
+          `Tanggal ${row.tanggal} | Size ${parseFloat(row.sizeMin).toFixed(2)} - ${parseFloat(row.sizeMax).toFixed(2)} kg | ${row.jumlahSample} sample`;
+        document.getElementById('kurva-under').innerText = formatNilaiPersenDashboard(row.undersize);
+        document.getElementById('kurva-masuk').innerText = formatNilaiPersenDashboard(row.sizeMasuk);
+        document.getElementById('kurva-over').innerText = formatNilaiPersenDashboard(row.oversize);
+        ['kurva-mean', 'kurva-sd', 'kurva-cv'].forEach(id => document.getElementById(id).innerText = '-');
+
+        const status = document.getElementById('kurva-status');
+        const wrap = document.getElementById('kurva-wrap');
+        status.innerText = 'Memuat data sample...';
+        status.classList.remove('hidden', 'text-red-500');
+        wrap.classList.add('hidden');
+        document.getElementById('modal-kurva').classList.remove('hidden');
+
+        try {
+          const res = await apiFetch(`{{ route('uniformity.rits.samples') }}?tanggal=${encodeURIComponent(tanggal)}&no_rit=${encodeURIComponent(noRit)}`);
+          const samples = res.samples || [];
+          if (samples.length === 0) {
+            status.innerText = 'Rit ini belum punya data sample.';
+            return;
+          }
+          status.classList.add('hidden');
+          wrap.classList.remove('hidden');
+          gambarKurva(samples, parseFloat(row.sizeMin) || 0, parseFloat(row.sizeMax) || 0);
+        } catch (err) {
+          status.innerText = 'Gagal memuat data: ' + err.message;
+          status.classList.add('text-red-500');
+        }
+      }
+
+      function gambarKurva(samples, sizeMin, sizeMax) {
+        const n = samples.length;
+        const mean = samples.reduce((a, b) => a + b, 0) / n;
+        const sd = n > 1 ? Math.sqrt(samples.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1)) : 0;
+        const cv = mean > 0 ? (sd / mean) * 100 : 0;
+        document.getElementById('kurva-mean').innerText = mean.toFixed(3);
+        document.getElementById('kurva-sd').innerText = sd.toFixed(3);
+        document.getElementById('kurva-cv').innerText = cv.toFixed(1) + '%';
+
+        // Kelas histogram 0,05 kg. Rentang mencakup semua sample + garis Size Min/Max.
+        const step = 0.05;
+        const r2 = v => Math.round(v * 1000) / 1000;
+        const lo = Math.min(Math.min(...samples), sizeMin > 0 ? sizeMin : Infinity);
+        const hi = Math.max(Math.max(...samples), sizeMax > 0 ? sizeMax : -Infinity);
+        const minEdge = r2(Math.floor((lo - step) / step) * step);
+        const maxEdge = r2(Math.ceil((hi + step) / step) * step);
+        const jumlahKelas = Math.round((maxEdge - minEdge) / step);
+
+        const labels = [], counts = new Array(jumlahKelas).fill(0), normal = [];
+        for (let i = 0; i < jumlahKelas; i++) {
+          const mid = minEdge + step * i + step / 2;
+          labels.push(mid.toFixed(2));
+          normal.push(sd > 0
+            ? n * step * Math.exp(-0.5 * ((mid - mean) / sd) ** 2) / (sd * Math.sqrt(2 * Math.PI))
+            : 0);
+        }
+        samples.forEach(v => {
+          let idx = Math.floor((v - minEdge) / step + 1e-9);
+          idx = Math.min(jumlahKelas - 1, Math.max(0, idx));
+          counts[idx]++;
+        });
+
+        if (chartKurva) chartKurva.destroy();
+        chartKurva = new Chart(document.getElementById('kurva-canvas'), {
+          data: {
+            labels,
+            datasets: [
+              { type: 'bar', label: 'Jumlah sample', data: counts, backgroundColor: 'rgba(59,130,246,0.55)', borderColor: 'rgba(59,130,246,0.9)', borderWidth: 1, categoryPercentage: 1, barPercentage: 0.95, order: 2 },
+              { type: 'line', label: 'Kurva normal', data: normal, borderColor: '#dc2626', borderWidth: 2.5, pointRadius: 0, tension: 0.4, order: 1 }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { position: 'bottom' },
+              areaSize: { sizeMin, sizeMax, minEdge, step },
+              tooltip: { callbacks: { title: items => 'Kelas sekitar ' + items[0].label + ' kg' } }
+            },
+            scales: {
+              x: { title: { display: true, text: 'Berat sample (kg)' }, ticks: { maxRotation: 60, autoSkip: true, maxTicksLimit: 18 }, grid: { display: false } },
+              y: { title: { display: true, text: 'Jumlah sample' }, beginAtZero: true, ticks: { precision: 0 } }
+            }
+          },
+          plugins: [pluginAreaSize]
+        });
+      }
+
       async function loadDashboard() {
         const container = document.getElementById('dashboard-boxes-container');
         const notifElement = document.getElementById('notif-update-hari-ini');
@@ -705,6 +877,8 @@ function exportExcelSamples() {
           container.innerHTML = `<div class="text-center py-8 text-red-500 font-bold bg-white shadow rounded-xl border border-gray-200">Gagal memuat data: ${err.message}</div>`;
           return;
         }
+
+        dataDashboard = data || [];
 
         if (!data || data.length === 0) {
           container.innerHTML = '<div class="text-center py-8 text-gray-400 bg-white shadow rounded-xl border border-gray-200">Belum ada data rit yang tersimpan.</div>';
@@ -766,6 +940,7 @@ function exportExcelSamples() {
                     <th class="px-4 py-3 text-center text-red-500">Under (%)</th>
                     <th class="px-4 py-3 text-center text-green-600">Masuk (%)</th>
                     <th class="px-4 py-3 text-center text-yellow-600">Over (%)</th>
+                    <th class="px-4 py-3 text-center">Kurva</th>
                   </tr>
                 </thead>
                 <tbody class="bg-white divide-y divide-gray-200 text-gray-600 normal-case font-normal"></tbody>
@@ -794,6 +969,12 @@ function exportExcelSamples() {
               <td class="px-4 py-3 text-center font-semibold text-red-500 bg-red-50/30">${formatNilaiPersenDashboard(row.undersize)}</td>
               <td class="px-4 py-3 text-center font-semibold text-green-600 bg-green-50/30">${formatNilaiPersenDashboard(row.sizeMasuk)}</td>
               <td class="px-4 py-3 text-center font-semibold text-yellow-600 bg-yellow-50/30">${formatNilaiPersenDashboard(row.oversize)}</td>
+              <td class="px-4 py-3 text-center">
+                <button type="button" data-tanggal="${row.tanggal}" data-rit="${row.noRit}" onclick="bukaDetailKurva(this)"
+                  class="bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-3 py-1 rounded-lg text-xs font-semibold normal-case transition">
+                  <i class="fa-solid fa-chart-area"></i> Detail
+                </button>
+              </td>
             `;
             tbody.appendChild(tr);
           });

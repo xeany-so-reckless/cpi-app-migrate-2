@@ -379,6 +379,35 @@ class UniformityController extends Controller
         ]);
     }
 
+        /**
+     * Daftar berat sample satu rit (urut sample_index), dipakai modal
+     * Detail kurva lonceng di dashboard. Rit dicari lewat tanggal + no_rit
+     * (kombinasi ini sudah dijamin unik oleh pengecekan di store()).
+     */
+    public function samples(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'tanggal' => ['required', 'date'],
+            'no_rit'  => ['required', 'string'],
+        ]);
+
+        $rit = UniformityRit::whereDate('tanggal', $data['tanggal'])
+            ->where('no_rit', $data['no_rit'])
+            ->first();
+
+        if (! $rit) {
+            return response()->json(['message' => 'Data rit tidak ditemukan.'], 404);
+        }
+
+        $samples = $rit->samples()
+            ->orderBy('sample_index')
+            ->pluck('berat')
+            ->map(fn ($b) => (float) $b)
+            ->values();
+
+        return response()->json(['samples' => $samples]);
+    }
+
     /**
      * Menggantikan pengecekan daftarOtorisasi (array APP01-05 hardcode)
      * di Export.html. Reuse user role 'foreman' yang sudah ada di Tally Pro.
