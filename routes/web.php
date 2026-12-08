@@ -35,6 +35,7 @@ use App\Http\Controllers\Pga\PgaAparFotoController;
 use App\Http\Controllers\Pga\PgaTrainingController;
 use App\Http\Controllers\Apar\InspeksiController as AparInspeksiController;
 use App\Http\Controllers\Training\EvaluasiController as TrainingEvaluasiController;
+use App\Http\Controllers\Traceability\TraceabilityController;
 
 Route::get('/', [DashboardController::class, 'index'])->name('dashboard');
 
@@ -402,4 +403,13 @@ Route::prefix('training')->name('training.')->group(function () {
     Route::get('/', [TrainingEvaluasiController::class, 'form'])->name('form');
     Route::post('/', [TrainingEvaluasiController::class, 'store'])->middleware('throttle:120,1')->name('store');
     Route::get('/sukses', [TrainingEvaluasiController::class, 'sukses'])->name('sukses');
+});
+
+// ==================== TRACEABILITY ====================
+// Terbuka tanpa login, hanya membaca data.
+Route::prefix('traceability')->name('traceability.')->group(function () {
+    Route::get('/', [TraceabilityController::class, 'index'])->name('index');
+    Route::get('/search', [TraceabilityController::class, 'search'])->name('search');
+    Route::get('/frozen/{shipment}', [TraceabilityController::class, 'frozen'])->whereNumber('shipment')->name('frozen');
+    Route::get('/fresh/{outboundFreshShipment}', [TraceabilityController::class, 'fresh'])->whereNumber('outboundFreshShipment')->name('fresh');
 });

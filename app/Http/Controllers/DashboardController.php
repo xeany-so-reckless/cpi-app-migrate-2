@@ -107,6 +107,13 @@ class DashboardController extends Controller
             ],
 
             [
+                "name" => "Traceability",
+                "icon" => "account_tree",
+                "info" => "Lacak produk dari pengiriman sampai asal bahan baku",
+                "url"  => route('traceability.index'),
+            ],
+
+            [
                 "name" => "BPJ Online",
                 "icon" => "assignment_turned_in",
                 "info" => "Akses sistem BPJ Online",
