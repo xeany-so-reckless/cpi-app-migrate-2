@@ -131,6 +131,7 @@ Route::prefix('tally-pro')->name('tally.')->group(function () {
         Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
 
         Route::get('/input', [TallyInputController::class, 'index'])->name('input');
+        Route::post('/input', [TallyInputController::class, 'store'])->name('input.store');
 
         Route::get('/rekap', [RekapController::class, 'index'])->name('rekap');
         Route::post('/rekap/verify-signature', [RekapController::class, 'verifySignature'])->name('rekap.verify-signature');
