@@ -25,8 +25,8 @@
             --fresh-soft: #fbefd3;
             --st: #6250c4;
             --st-soft: #e9e6f8;
-             --tally: #0e7490;
-           --tally-soft: #dff1f5;
+            --tally: #0e7490;
+            --tally-soft: #dff1f5;
 
             --good: #12804f;
             --warn: #b7791f;
@@ -186,6 +186,7 @@
         .po-sub { font-size: .76rem; color: var(--muted); }
         .sub { display: block; font-size: .75rem; color: var(--muted); font-weight: 500; }
         .jenis { font-weight: 700; }
+        td.na { text-align: center; color: var(--muted); font-size: .78rem; font-style: italic; }
         .chip {
             display: inline-block; font-size: .7rem; font-weight: 700; padding: 2px 8px; border-radius: 99px;
             background: #e9efed; color: #86938f; margin: 1px 2px 1px 0; white-space: nowrap;
@@ -243,9 +244,9 @@
                 </div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
-               <a href="{{ route('insight.clearance.index') }}" class="back-link">Production Clearance Record</a>
+                <a href="{{ route('insight.clearance.index') }}" class="back-link">Production Clearance Record</a>
                 <a href="{{ route('dashboard') }}" class="back-link">Kembali ke menu utama</a>
-           </div>
+            </div>
         </div>
         <div class="progress-line" aria-hidden="true"><i></i></div>
     </header>
@@ -365,6 +366,8 @@
                 <li>Qty Produksi Fresh dianggap berunit kg.</li>
                 <li>Serah Terima menghitung bag yang tidak di-reject. Batch disambungkan ke PO lewat tanggal produksi dan jenis PO, karena tabelnya tidak menyimpan nomor PO. Kalau satu tanggal punya lebih dari satu PO berjenis sama, batch itu tidak dimasukkan ke PO mana pun dan diberi tanda Ambigu.</li>
                 <li>Warna susut: hijau sampai 3%, kuning sampai 4%, merah di atas 4%.</li>
+                <li>Tanda "-" berarti datanya belum diinput. PO selain FEH0 umumnya tidak memakai Report Live Birds, jadi kolom Kg DTA, Kg netto, dan Susut ditulis "Tidak lewat Live Birds".</li>
+                <li>Halaman ini terbuka dengan jenis PO FEH0 terpilih karena alur lengkap dari Live Birds sampai Serah Terima ada di sana. Pilih "Semua jenis PO" untuk melihat jenis lain.</li>
             </ul>
         </details>
     </main>
@@ -543,7 +546,7 @@
                     ['Kg reject', fmt(st.kgReject, 0) + ' kg', st.kgReject > 0 ? 'bad' : ''],
                 ]);
 
-                        const tl = S.tally || { jumlahPo: 0, kelompok: {}, kg: 0, ekor: 0, yieldPct: null, ambiguHari: 0 };
+            const tl = S.tally || { jumlahPo: 0, kelompok: {}, kg: 0, ekor: 0, yieldPct: null, ambiguHari: 0 };
             const kel = k => (tl.kelompok && tl.kelompok[k]) ? fmt(tl.kelompok[k].kg, 0) + ' kg' : '-';
             const tallyStage = stageHtml('tally', 'Tally Produksi', tl.jumlahPo + ' dari ' + total + ' PO',
                 fmt(tl.kg, 0), 'kg', 'KW 1, KW 2, Griller Mix, Boneless',
@@ -716,6 +719,13 @@
 
             tbody.innerHTML = rows.map(r => {
                 const lb = r.lb, p = r.produksi, f = r.fresh, s = r.serahTerima;
+                // PO yang bukan FEH0 umumnya tidak lewat Live Birds: bedakan dari "belum diinput".
+                const tanpaLb = lb.totalRit === 0 && r.jenisPo !== 'FEH0';
+                const kolomLb = tanpaLb
+                    ? '<td class="na" colspan="3" title="PO jenis ini tidak memakai alur Report LB">Tidak lewat Live Birds</td>'
+                    : `<td class="r">${lb.totalRit ? fmt(lb.kgDta, 0) : '-'}</td>
+                    <td class="r">${lb.ritSelesai ? fmt(lb.kgNetto, 0) : '-'}</td>
+                    <td class="r ${susutClass(lb.susutPct)}">${pct(lb.susutPct, 2)}</td>`;
                 const ambig = r.serahTerimaAmbigu ? '<span class="chip amb" title="Ada batch Serah Terima pada tanggal PO ini yang tidak bisa dipastikan milik PO yang mana.">Ambigu</span>' : '';
                 return `
                 <tr class="po-row" data-po="${esc(r.nomorPo)}" tabindex="0" role="button" aria-expanded="false">
@@ -723,9 +733,7 @@
                     <td class="nw"><div class="po-no">${esc(r.nomorPo)}</div><div class="po-sub">${esc(r.tanggal)}</div></td>
                     <td class="nw"><span class="jenis">${esc(r.jenisPo)}</span>${r.teco ? '<span class="chip teco">TECO</span>' : ''}</td>
                     <td>${tahapChips(r)}</td>
-                    <td class="r">${lb.totalRit ? fmt(lb.kgDta, 0) : '-'}</td>
-                    <td class="r">${lb.ritSelesai ? fmt(lb.kgNetto, 0) : '-'}</td>
-                    <td class="r ${susutClass(lb.susutPct)}">${pct(lb.susutPct, 2)}</td>
+                    ${kolomLb}
                     <td class="r">${p ? fmt(p.kgFgBp, 0) + '<span class="sub">' + pct(p.yieldFgBp) + '</span>' : '-'}</td>
                     <td class="r">${f ? fmt(f.qtyMain, 0) + '<span class="sub">' + pct(f.yieldMain) + '</span>' : '-'}</td>
                     <td class="r">${s ? fmt(s.kg, 0) + '<span class="sub">' + pct(s.yieldPct) + '</span>' : '-'}${ambig}</td>
@@ -839,23 +847,22 @@
         }
 
         function tallyBlock(t) {
-           const amb = t && t.ambigu ? '<div class="note">Ada data Tally pada tanggal PO ini yang dipakai bersama PO lain, jadi tidak dimasukkan ke PO mana pun.</div>' : '';
-           if (!t || !t.hari || !t.hari.length) return '<div class="note pad">Belum ada data Tally Pro yang terpetakan ke PO ini.</div>' + amb;
-          const body = t.hari.map(h => `
-               <tr>
-                   <td class="nw">${esc(h.tanggal)}</td>
-                   <td class="r">${fmt(h.kelompok.kw1.kg, 1)}</td>
-                   <td class="r">${fmt(h.kelompok.kw2.kg, 1)}</td>
-                   <td class="r">${fmt(h.kelompok.griller_mix.kg, 1)}</td>
-                   <td class="r">${fmt(h.kelompok.bahan_boneless.kg, 1)}</td>
-                   <td class="r"><b>${fmt(h.kg, 1)}</b></td>
-                   <td class="r">${fmt(h.ekor)}</td>
-               </tr>`).join('');
-           return `<div class="tbl table-wrap"><table>
-               <thead><tr><th>Tanggal</th><th class="r">KW 1 (kg)</th><th class="r">KW 2 (kg)</th><th class="r">Griller Mix (kg)</th><th class="r">Bahan Boneless (kg)</th><th class="r">Total (kg)</th><th class="r">Ekor</th></tr></thead>
-               <tbody>${body}</tbody></table></div>` + amb;
-       }
-
+            const amb = t && t.ambigu ? '<div class="note">Ada data Tally pada tanggal PO ini yang dipakai bersama PO lain, jadi tidak dimasukkan ke PO mana pun.</div>' : '';
+            if (!t || !t.hari || !t.hari.length) return '<div class="note pad">Belum ada data Tally Pro yang terpetakan ke PO ini.</div>' + amb;
+            const body = t.hari.map(h => `
+                <tr>
+                    <td class="nw">${esc(h.tanggal)}</td>
+                    <td class="r">${fmt(h.kelompok.kw1.kg, 1)}</td>
+                    <td class="r">${fmt(h.kelompok.kw2.kg, 1)}</td>
+                    <td class="r">${fmt(h.kelompok.griller_mix.kg, 1)}</td>
+                    <td class="r">${fmt(h.kelompok.bahan_boneless.kg, 1)}</td>
+                    <td class="r"><b>${fmt(h.kg, 1)}</b></td>
+                    <td class="r">${fmt(h.ekor)}</td>
+                </tr>`).join('');
+            return `<div class="tbl table-wrap"><table>
+                <thead><tr><th>Tanggal</th><th class="r">KW 1 (kg)</th><th class="r">KW 2 (kg)</th><th class="r">Griller Mix (kg)</th><th class="r">Bahan Boneless (kg)</th><th class="r">Total (kg)</th><th class="r">Ekor</th></tr></thead>
+                <tbody>${body}</tbody></table></div>` + amb;
+        }
 
         function detailHtml(row, d) {
             return `<div class="detail-grid">
@@ -891,6 +898,7 @@
         // ---------- start ----------
         (function init() {
             const now = new Date();
+            $('fJenis').value = 'FEH0';
             $('fBulan').value = localMonth();
             $('fDari').value = localDate(new Date(now.getFullYear(), now.getMonth(), 1));
             $('fSampai').value = localDate(now);
