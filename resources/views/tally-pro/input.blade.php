@@ -42,6 +42,9 @@
     .btn-export-raw { background: #3498db; color: white; font-size: 0.85rem; }
     .btn-export-rekap { background: var(--warning-color); color: white; font-size: 0.85rem; }
     .btn-import { background: #8e44ad; color: white; font-size: 0.85rem; }
+    .btn-db { background: var(--primary-color); color: white; font-size: 0.85rem; }
+    .badge-saved { color: #2e7d32; font-size: 0.8rem; font-weight: 600; }
+    .badge-pending { color: #b45309; font-size: 0.8rem; font-weight: 600; }
     .btn:disabled { background: #ccc; cursor: not-allowed; }
 
     .btn-action { padding: 6px 12px; font-size: 0.8rem; font-weight: 600; border-radius: 4px; border: none; cursor: pointer; color: white; transition: 0.2s; }
@@ -57,7 +60,7 @@
     .badge-kode { background: #e8f5e9; color: #2e7d32; padding: 4px 8px; border-radius: 4px; font-weight: bold; }
     .lookup-label { margin-top: 5px; font-size: 0.85rem; color: var(--primary-color); font-style: italic; min-height: 1.2em; }
 
-    .btn-group { display: flex; gap: 10px; }
+    .btn-group { display: flex; gap: 10px; flex-wrap: wrap; }
 
     /* ===========================
    SWEET ALERT MODERN STYLE
@@ -131,6 +134,7 @@
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; flex-wrap: wrap; gap: 10px;">
         <h3>Laporan Produksi</h3>
         <div class="btn-group">
+            <button id="btnSimpanDb" onclick="simpanKeDatabase()" class="btn btn-db" type="button">💾 Simpan ke Database</button>
             <button onclick="document.getElementById('importRawFile').click()" class="btn btn-import" type="button">📂 Import Raw Data (xlsx)</button>
             <input type="file" id="importRawFile" accept=".xlsx,.xls" style="display:none;">
             <button onclick="exportDataTally('raw')" class="btn btn-export-raw" type="button">📥 Export Raw Data (xlsx)</button>
@@ -207,7 +211,9 @@
                 kode: String(d.kode || ''),
                 nama: String(d.nama || ''),
                 ekor: parseFloat(d.ekor) || 0,
-                berat: parseFloat(d.berat) || 0
+                berat: parseFloat(d.berat) || 0,
+                tersimpan: d.tersimpan === true,
+                kirim: d.kirim ? String(d.kirim) : null
             }));
         } catch (err) {
             console.warn("Gagal membaca draft:", err);
@@ -222,7 +228,13 @@
 
 
 
-    tglInput.value = new Date().toISOString().split('T')[0];
+    // Tanggal lokal perangkat (toISOString() memakai UTC, sebelum jam 07.00 WIB jadi kemarin)
+    function tanggalHariIni() {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+
+    tglInput.value = tanggalHariIni();
 
     // Pulihkan draft (kalau ada) saat halaman dibuka / ter-refresh
     loadDraft();
@@ -260,14 +272,28 @@
     document.getElementById('prodForm').addEventListener('submit', function(e) {
         e.preventDefault();
         const found = productDatabase.find(p => p[0].toString() === kodeInput.value.trim());
-        const nama = found ? found[1] : "Tidak Diketahui";
+        const jumlahEkor = Number(ekorInput.value);
+        const jumlahBerat = parseFloat(beratInput.value);
+
+        // Disamakan dengan validasi server
+        let salah = '';
+        if (!found) salah = 'Kode produk tidak ada di master produk.';
+        else if (!Number.isInteger(jumlahEkor) || jumlahEkor < 1) salah = 'Ekor harus bilangan bulat minimal 1.';
+        else if (!(jumlahBerat > 0)) salah = 'Berat harus lebih dari 0.';
+        if (salah) {
+            Swal.fire({ icon: 'warning', title: 'Periksa input', text: salah });
+            return;
+        }
+        const nama = found[1];
 
         const newData = {
             tanggal: tglInput.value,
             kode: kodeInput.value.trim(),
             nama: nama,
-            ekor: parseFloat(ekorInput.value) || 0,
-            berat: parseFloat(beratInput.value) || 0
+            ekor: jumlahEkor,
+            berat: jumlahBerat,
+            tersimpan: false,
+            kirim: null
         };
 
         temporaryData.push(newData);
@@ -285,17 +311,23 @@
         let htmlContent = "";
         for (let i = temporaryData.length - 1; i >= 0; i--) {
             const d = temporaryData[i];
+            let aksi;
+            if (d.tersimpan) {
+                aksi = '<span class="badge-saved">✔ Tersimpan</span>';
+            } else if (d.kirim) {
+                aksi = '<span class="badge-pending">⏳ Belum terkonfirmasi</span>';
+            } else {
+                aksi = `<button onclick="editDataTally(${i})" class="btn-action btn-edit" type="button">📝 Edit</button>
+                        <button onclick="deleteDataTally(${i})" class="btn-action btn-delete" type="button">❌ Hapus</button>`;
+            }
             htmlContent += `
                 <tr>
-                    <td>${d.tanggal}</td>
-                    <td><span class="badge-kode">${d.kode}</span></td>
-                    <td>${d.nama}</td>
+                    <td>${escapeHtml(d.tanggal)}</td>
+                    <td><span class="badge-kode">${escapeHtml(d.kode)}</span></td>
+                    <td>${escapeHtml(d.nama)}</td>
                     <td>${d.ekor}</td>
                     <td>${d.berat.toFixed(1)}</td>
-                    <td>
-                        <button onclick="editDataTally(${i})" class="btn-action btn-edit" type="button">📝 Edit</button>
-                        <button onclick="deleteDataTally(${i})" class="btn-action btn-delete" type="button">❌ Hapus</button>
-                    </td>
+                    <td>${aksi}</td>
                 </tr>
             `;
         }
@@ -467,12 +499,18 @@
     }
 
     function askResetAfterExport() {
+        const belum = temporaryData.filter(d => !d.tersimpan).length;
+        const peringatan = belum
+            ? `<div style="margin-top:10px;color:#e74c3c;"><b>${belum} baris BELUM disimpan ke database</b> dan akan hilang dari arsip jika dikosongkan.</div>`
+            : '';
+
         Swal.fire({
             title: '<span style="font-size:24px;font-weight:700;">Export berhasil</span>',
             html: `
                 <div style="font-size:15px;color:#6b7280;margin-top:8px;">
                     Kosongkan tabel sekarang?<br>
                     <small>Pilih <b>Belum</b> jika masih mau export jenis lain.</small>
+                    ${peringatan}
                 </div>
             `,
             icon: 'question',
@@ -521,6 +559,97 @@
             timer: 1700,
             showConfirmButton: false
         });
+    }
+
+    // ------------------------------------------------------------------
+    // SIMPAN KE DATABASE
+    // Hanya baris yang belum tersimpan yang dikirim. ID kiriman ditempel di
+    // baris (ikut tersimpan di draft), jadi kalau koneksi putus, kirim ulang
+    // memakai ID dan isi yang sama sehingga tidak dobel.
+    // ------------------------------------------------------------------
+    const SIMPAN_URL = "{{ route('tally.input.store') }}";
+    const CSRF_TOKEN = "{{ csrf_token() }}";
+    let sedangMenyimpan = false;
+
+    // crypto.randomUUID() tidak tersedia di http biasa, jadi dibuat manual
+    function buatUuid() {
+        const b = crypto.getRandomValues(new Uint8Array(16));
+        b[6] = (b[6] & 0x0f) | 0x40;
+        b[8] = (b[8] & 0x3f) | 0x80;
+        const h = Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+        return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+    }
+
+    async function simpanKeDatabase() {
+        if (sedangMenyimpan) return;
+
+        const belum = temporaryData.filter(d => !d.tersimpan);
+        if (belum.length === 0) {
+            Swal.fire({ icon: 'info', title: 'Tidak ada data baru', text: 'Belum ada baris yang perlu disimpan.' });
+            return;
+        }
+
+        // Kiriman yang belum terkonfirmasi didahulukan
+        const tertunda = belum.find(d => d.kirim);
+        const jumlah = tertunda ? belum.filter(d => d.kirim === tertunda.kirim).length : Math.min(belum.length, 2000);
+
+        const konfirmasi = await Swal.fire({
+            icon: 'question',
+            title: 'Simpan ke database?',
+            html: `<b>${jumlah}</b> baris akan disimpan.<br><small>Setelah tersimpan, baris tidak bisa diedit atau dihapus.</small>`,
+            showCancelButton: true,
+            confirmButtonText: 'Ya, simpan',
+            cancelButtonText: 'Batal',
+            reverseButtons: true
+        });
+        if (!konfirmasi.isConfirmed || sedangMenyimpan) return;
+
+        const uuid = tertunda ? tertunda.kirim : buatUuid();
+        const baris = tertunda
+            ? temporaryData.filter(d => !d.tersimpan && d.kirim === uuid)
+            : temporaryData.filter(d => !d.tersimpan).slice(0, 2000);
+
+        sedangMenyimpan = true;
+        document.getElementById('btnSimpanDb').disabled = true;
+        baris.forEach(d => d.kirim = uuid);
+        renderTableTally(); // kunci baris + simpan ID ke draft
+
+        Swal.fire({ title: 'Menyimpan...', allowOutsideClick: false, allowEscapeKey: false, didOpen: () => Swal.showLoading() });
+
+        try {
+            const res = await fetch(SIMPAN_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': CSRF_TOKEN },
+                body: JSON.stringify({
+                    submission_uuid: uuid,
+                    entries: baris.map(d => ({ tanggal: d.tanggal, kode: d.kode, ekor: d.ekor, berat: d.berat }))
+                })
+            });
+            const body = await res.json().catch(() => null);
+
+            if (res.ok && body && body.jumlah === baris.length) {
+                baris.forEach(d => { d.tersimpan = true; d.kirim = null; });
+                renderTableTally();
+                Swal.fire({ icon: 'success', title: 'Berhasil disimpan', text: body.message });
+                return;
+            }
+
+            // Ditolak server sebelum disimpan: baris boleh diperbaiki lagi
+            if ([401, 403, 419, 422].includes(res.status)) {
+                baris.forEach(d => d.kirim = null);
+                renderTableTally();
+            }
+
+            let pesan = (body && body.message) || 'Server bermasalah. Coba simpan lagi.';
+            if (res.status === 401 || res.status === 419) pesan = 'Sesi habis. Muat ulang halaman, login lagi, lalu simpan. Data di tabel tidak hilang.';
+            Swal.fire({ icon: 'error', title: 'Gagal menyimpan', text: pesan });
+        } catch (err) {
+            console.error('Simpan gagal:', err);
+            Swal.fire({ icon: 'error', title: 'Koneksi bermasalah', text: 'Data tetap ada di tabel. Tekan Simpan ke Database lagi.' });
+        } finally {
+            sedangMenyimpan = false;
+            document.getElementById('btnSimpanDb').disabled = false;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -597,15 +726,15 @@
             if (!found) { skipped.push({ row: rowNo, reason: `kode "${kode}" tidak ada di master produk` }); continue; }
 
             const ekor = parseAngkaImport(r[col.ekor]);
-            if (isNaN(ekor) || ekor <= 0) { skipped.push({ row: rowNo, reason: 'jumlah ekor tidak valid' }); continue; }
+            if (!Number.isInteger(ekor) || ekor < 1) { skipped.push({ row: rowNo, reason: 'jumlah ekor tidak valid' }); continue; }
 
             const berat = parseAngkaImport(r[col.berat]);
-            if (isNaN(berat)) { skipped.push({ row: rowNo, reason: 'berat tidak valid' }); continue; }
+            if (isNaN(berat) || berat <= 0) { skipped.push({ row: rowNo, reason: 'berat tidak valid' }); continue; }
 
             const tanggal = parseTanggalImport(col.tanggal === -1 ? '' : r[col.tanggal]);
             if (!tanggal) { skipped.push({ row: rowNo, reason: 'format tanggal tidak dikenali' }); continue; }
 
-            valid.push({ tanggal, kode, nama: found[1], ekor, berat });
+            valid.push({ tanggal, kode, nama: found[1], ekor, berat, tersimpan: false, kirim: null });
         }
 
         return { valid, skipped };
@@ -703,9 +832,8 @@
         Swal.fire({
             icon: skipped.length ? 'warning' : 'success',
             title: 'Import selesai',
-            html: `<b>${valid.length}</b> baris masuk ke tabel.${catatan}${buildSkippedHtml(skipped)}`,
-            timer: skipped.length || tanggalList.length > 1 ? undefined : 2200,
-            showConfirmButton: !!(skipped.length || tanggalList.length > 1)
+            html: `<b>${valid.length}</b> baris masuk ke tabel.<br><small>Baris import dianggap belum tersimpan. Jangan simpan ulang data yang sudah ada di database.</small>${catatan}${buildSkippedHtml(skipped)}`,
+            showConfirmButton: true
         });
     }
 
