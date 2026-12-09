@@ -15,6 +15,7 @@ use App\Http\Controllers\Uniformity\UniformityController;
 use App\Http\Controllers\LbReport\AuthController as LbReportAuthController;
 use App\Http\Controllers\LbReport\LbReportController;
 use App\Http\Controllers\ProduksiDashboard\ProduksiDashboardController;
+use App\Http\Controllers\ProductionInsight\ProductionInsightController;
 use App\Http\Controllers\It\AuthController as ItAuthController;
 use App\Http\Controllers\It\ItController;
 use App\Http\Controllers\Ppic\AuthController as PpicAuthController;
@@ -36,6 +37,7 @@ use App\Http\Controllers\Pga\PgaTrainingController;
 use App\Http\Controllers\Apar\InspeksiController as AparInspeksiController;
 use App\Http\Controllers\Training\EvaluasiController as TrainingEvaluasiController;
 use App\Http\Controllers\Traceability\TraceabilityController;
+use App\Http\Controllers\ProductionInsight\ProductionClearanceController;
 
 Route::get('/', [DashboardController::class, 'index'])->name('dashboard');
 
@@ -280,6 +282,25 @@ Route::prefix('produksi-dashboard')->name('produksi-dashboard.')->group(function
     Route::post('/verify-signature', [ProduksiDashboardController::class, 'verifySignature'])->name('verify-signature');
     Route::post('/store', [ProduksiDashboardController::class, 'store'])->name('store');
     Route::post('/update', [ProduksiDashboardController::class, 'update'])->name('update');
+});
+
+// ==================== PRODUCTION INSIGHT ====================
+// Terbuka tanpa login, READ-ONLY. Alur end-to-end per PO: Live Birds ->
+// Hasil Produksi -> Produksi Fresh -> Serah Terima. Tidak ada route
+// tulis (POST/PUT/DELETE) di sini.
+Route::prefix('insight')->name('insight.')->group(function () {
+    Route::get('/', [ProductionInsightController::class, 'index'])->name('index');
+    Route::get('/data', [ProductionInsightController::class, 'data'])->name('data');
+    Route::get('/po-detail', [ProductionInsightController::class, 'poDetail'])->name('po-detail');
+});
+
+Route::prefix('insight/clearance')->name('insight.clearance.')->group(function () {
+    Route::get('/', [ProductionClearanceController::class, 'index'])->name('index');
+    Route::get('/data', [ProductionClearanceController::class, 'data'])->name('data');
+    Route::get('/riwayat', [ProductionClearanceController::class, 'riwayat'])->name('riwayat');
+    Route::post('/simpan', [ProductionClearanceController::class, 'simpan'])->name('simpan');
+    Route::post('/closing', [ProductionClearanceController::class, 'closing'])->middleware('throttle:10,1')->name('closing');
+    Route::post('/buka-kembali', [ProductionClearanceController::class, 'bukaKembali'])->middleware('throttle:10,1')->name('buka-kembali');
 });
 
 // ==================== IT - RIWAYAT LOG AKTIVITAS ====================

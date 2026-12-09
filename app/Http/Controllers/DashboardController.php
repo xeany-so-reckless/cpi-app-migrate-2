@@ -49,6 +49,12 @@ class DashboardController extends Controller
                 "info" => "Rekap Grafik Performa Produksi",
                 "url"  => route('produksi-dashboard.index'),
             ],
+            [
+                "name" => "Production Insight",
+                "icon" => "insights",
+                "info" => "Alur end-to-end per PO ...",
+                "url"  => route('insight.index'),
+            ],
             // [
             //     "name" => "OEE",
             //     "icon" => "Add_Chart",
