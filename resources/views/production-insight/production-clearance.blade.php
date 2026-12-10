@@ -809,7 +809,7 @@
         return `<div class="pdf-root"><style>
             .pdf-root { font-family: Arial, Helvetica, sans-serif; font-size: 8.5pt; color: #000; width: 190mm; }
             .pdf-root th { white-space: normal; color: #000; }
-            .pdf-root .pp { page-break-after: always; padding: 0; }
+            .pdf-root .pp { page-break-after: always; padding: 3mm 0 0 0; }
             .pdf-root .pp:last-child { page-break-after: auto; }
             .pdf-root table { border-collapse: collapse; width: 100%; }
             .pdf-root .hd td { border: 1px solid #000; padding: 2px 5px; font-size: 7pt; }
@@ -824,7 +824,7 @@
             .pdf-root .box table td { padding: 2px 3px; font-size: 7.5pt; vertical-align: top; }
             .pdf-root .l { width: 25%; } .pdf-root .s { width: 2%; } .pdf-root .n { width: 17%; }
             .pdf-root .rc { border: 1px solid #000; min-height: 40px; padding: 4px 6px; margin: 4px 0 0 14px; font-size: 7.5pt; white-space: pre-wrap; }
-            .pdf-root .pk td { border: 1px solid #000; padding: 3px 5px; font-size: 7.5pt; height: 15px; }
+            .pdf-root .pk td { border: 1px solid #000; padding: 2px 5px; font-size: 7.5pt; height: 13px; }
             .pdf-root .pk th { border: 1px solid #000; padding: 3px; font-size: 7.5pt; }
             .pdf-root .pk .band { background: #8db3e2; font-weight: 700; height: 13px; } .pdf-root .pk .c { text-align: center; }
             .pdf-root .out { border: 1px solid #000; min-height: 90px; padding: 5px 8px; white-space: pre-wrap; font-size: 8pt; }
