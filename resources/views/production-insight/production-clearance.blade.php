@@ -807,8 +807,8 @@
         };
 
         return `<div class="pdf-root"><style>
-            .pdf-root { font-family: Arial, Helvetica, sans-serif; font-size: 8.5pt; color: #000; width: 184mm; margin: 0 auto; overflow: hidden; word-break: break-word; }
-            .pdf-root th { white-space: normal; }
+            .pdf-root { font-family: Arial, Helvetica, sans-serif; font-size: 8.5pt; color: #000; width: 190mm; }
+            .pdf-root th { white-space: normal; color: #000; }
             .pdf-root .pp { page-break-after: always; padding: 0; }
             .pdf-root .pp:last-child { page-break-after: auto; }
             .pdf-root table { border-collapse: collapse; width: 100%; }
@@ -891,7 +891,7 @@
         if (!S.data) return;
         if (S.dirty) toast('PDF memakai isian yang sedang tampil di layar (belum disimpan).');
         const host = document.createElement('div');
-        host.style.cssText = 'position:absolute;left:-9999px;top:0;width:184mm;background:#fff;';
+        host.style.cssText = 'position:absolute;left:-9999px;top:0;background:#fff;';
         host.innerHTML = buildPrint();
         document.body.appendChild(host);
         setBusy(true);
@@ -900,7 +900,7 @@
                 margin: [8, 8, 8, 8],
                 filename: 'Production_Clearance_' + S.data.tanggal + '.pdf',
                 image: { type: 'jpeg', quality: 0.98 },
-                html2canvas: { scale: 2, useCORS: true, scrollX: 0, scrollY: 0, windowWidth: 1000 },
+                html2canvas: { scale: 2, useCORS: true },
                 jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
                 pagebreak: { mode: ['css'] },
             }).from(host.firstElementChild).save();
