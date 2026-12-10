@@ -367,7 +367,7 @@
                 <li>Serah Terima menghitung bag yang tidak di-reject. Batch disambungkan ke PO lewat tanggal produksi dan jenis PO, karena tabelnya tidak menyimpan nomor PO. Kalau satu tanggal punya lebih dari satu PO berjenis sama, batch itu tidak dimasukkan ke PO mana pun dan diberi tanda Ambigu.</li>
                 <li>Warna susut: hijau sampai 3%, kuning sampai 4%, merah di atas 4%.</li>
                 <li>Tanda "-" berarti datanya belum diinput. PO selain FEH0 umumnya tidak memakai Report Live Birds, jadi kolom Kg DTA, Kg netto, dan Susut ditulis "Tidak lewat Live Birds".</li>
-                <li>Halaman ini terbuka dengan jenis PO FEH0 terpilih karena alur lengkap dari Live Birds sampai Serah Terima ada di sana. Pilih "Semua jenis PO" untuk melihat jenis lain.</li>
+                <li>Tally Pro disambungkan ke PO lewat tanggal dan jenis PO dari kode produknya (kode 1 sampai 36 masuk PO FEH1), sama seperti Serah Terima. Tally ditampilkan di baris PO FEH1, bukan FEH0.</li>
             </ul>
         </details>
     </main>
@@ -470,7 +470,7 @@
 
         function renderAmbigu() {
             const s = DATA.summary.serahTerima;
-            const t = DATA.summary.tally || { ambiguHari: 0, ambiguKg: 0 };
+            const t = DATA.summary.tally || { ambiguHari: 0, ambiguKg: 0, tidakTerpetakanKg: 0 };
             const box = $('ambiguBox');
             const pesan = [];
             if (s.ambiguBatch > 0) {
@@ -478,6 +478,9 @@
             }
             if (t.ambiguHari > 0) {
                 pesan.push('Tally Pro pada ' + t.ambiguHari + ' tanggal (' + fmt(t.ambiguKg, 0) + ' kg) belum dimasukkan ke PO mana pun, karena tanggal itu punya lebih dari satu PO.');
+            }
+            if (t.tidakTerpetakanKg > 0) {
+                pesan.push('Tally Pro sebanyak ' + fmt(t.tidakTerpetakanKg, 0) + ' kg belum terpetakan ke PO mana pun: kode produknya belum punya jenis PO, atau tidak ada PO jenis itu pada tanggalnya.');
             }
             $('ambiguText').textContent = pesan.join(' ');
             box.hidden = pesan.length === 0;
@@ -898,7 +901,6 @@
         // ---------- start ----------
         (function init() {
             const now = new Date();
-            $('fJenis').value = 'FEH0';
             $('fBulan').value = localMonth();
             $('fDari').value = localDate(new Date(now.getFullYear(), now.getMonth(), 1));
             $('fSampai').value = localDate(now);

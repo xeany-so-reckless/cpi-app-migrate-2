@@ -44,6 +44,10 @@ use Illuminate\View\View;
  * kode produk), pola yang sama dengan Dashboard PPIC. Kalau pada satu
  * tanggal ada >1 nomor PO dengan jenis yang sama, batch-nya TIDAK
  * dipaksakan ke salah satu PO - ditandai ambigu (lihat 'serahTerimaAmbigu').
+ *
+ * Tally Pro juga tidak punya nomor PO: disambungkan lewat tanggal + jenis PO
+ * dari kode produk (lihat buildTally()). Hasil Tally yang tidak bisa dipetakan
+ * dihitung terpisah (tidakTerpetakanKg), tidak dibuang.
  */
 class ProductionInsightController extends Controller
 {
@@ -125,10 +129,10 @@ class ProductionInsightController extends Controller
         $st = $this->buildSerahTerima($nomorList, $poAll);
 
         // ---------- Tally Produksi ----------
-       $tally = $this->buildTally($nomorList, $poAll);
+        $tally = $this->buildTally($nomorList, $poAll);
 
         // ---------- Susun baris per PO ----------
-       $rows = $poGroups->map(function (Collection $group, string $nomor) use ($lbPerPo, $produksiPerPo, $freshPerPo, $st, $tally) {
+        $rows = $poGroups->map(function (Collection $group, string $nomor) use ($lbPerPo, $produksiPerPo, $freshPerPo, $st, $tally) {
             $pertama = $group->first();
 
             $lb = $this->formatLb($lbPerPo->get($nomor));
@@ -178,11 +182,11 @@ class ProductionInsightController extends Controller
             }
 
             $tallyPo = null;
-           if ($t = $tally['perPo'][$nomor] ?? null) {
-               $tallyPo = $t + [
-                   'yieldPct' => $lb['kgNetto'] > 0 ? $this->r($t['kgTotal'] / $lb['kgNetto'] * 100) : null,
-               ];
-           }
+            if ($t = $tally['perPo'][$nomor] ?? null) {
+                $tallyPo = $t + [
+                    'yieldPct' => $lb['kgNetto'] > 0 ? $this->r($t['kgTotal'] / $lb['kgNetto'] * 100) : null,
+                ];
+            }
 
             $tahap = [
                 'lb'         => $lb['totalRit'] > 0,
@@ -313,34 +317,39 @@ class ProductionInsightController extends Controller
                 'batches' => $st['batches'][$noPo] ?? [],
             ],
             'tally'       => [
-               'ambigu' => isset($tally['ambiguPo'][$noPo]),
-               'hari'   => $tally['hari'][$noPo] ?? [],
-           ],
+                'ambigu' => isset($tally['ambiguPo'][$noPo]),
+                'hari'   => $tally['hari'][$noPo] ?? [],
+            ],
         ]);
     }
 
-        // =====================================================================
-    // TALLY PRODUKSI (disambungkan ke PO lewat tanggal)
+    // =====================================================================
+    // TALLY PRODUKSI (disambungkan ke PO lewat tanggal + jenis PO)
     // =====================================================================
 
     private const TALLY_KELOMPOK = ['kw1', 'kw2', 'griller_mix', 'bahan_boneless'];
 
     /**
      * Total Tally Pro per PO. Tally tidak punya nomor PO, jadi disambungkan
-     * lewat TANGGAL: hasil satu tanggal dipakai sebuah PO hanya kalau PO itu
-     * satu-satunya PO pada tanggal tsb. Kalau ada lebih dari satu PO, tidak
-     * dipaksakan ke salah satunya (ditandai ambigu).
-     * Pemetaan kode produk memakai config/production-clearance.php
-     * (kelompok yang sama dengan form Clean). Nama pegawai tidak diambil.
+     * lewat TANGGAL + JENIS PO. Jenis PO ditentukan dari kode produk (sama
+     * seperti Serah Terima): kode 1-36 -> FEH1, dan seterusnya.
+     *
+     * - Tepat satu nomor PO dengan jenis itu pada tanggalnya -> dipakai PO tsb.
+     * - Lebih dari satu nomor PO sejenis pada tanggalnya -> ambigu.
+     * - Kode yang belum punya jenis PO, atau jenisnya tidak punya PO pada
+     *   tanggal itu -> "tidak terpetakan" (tidak hilang, dihitung terpisah).
+     *
+     * Kelompok kode dari config/production-clearance.php. Tanpa nama pegawai.
      */
     private function buildTally(Collection $targetNomor, Collection $poAll): array
     {
         $kosong = ['ekor' => 0, 'kg' => 0.0];
         $hasil = [
-            'perPo'       => [],
-            'hari'        => [],
-            'ambiguPo'    => [],
-            'ambiguTotal' => ['hari' => 0, 'kg' => 0.0],
+            'perPo'           => [],
+            'hari'            => [],
+            'ambiguPo'        => [],
+            'ambiguTotal'     => ['hari' => 0, 'kg' => 0.0],
+            'tidakTerpetakan' => ['ekor' => 0, 'kg' => 0.0],
         ];
 
         $dates = $poAll->map(fn (PurchaseOrder $po) => $po->tanggal->format('Y-m-d'))->unique()->values();
@@ -355,6 +364,7 @@ class ProductionInsightController extends Controller
             }
         }
 
+        // tanggal -> jenis PO ('' = kode belum punya jenis) -> kelompok -> ekor & kg
         $perTanggal = [];
         $baris = TallyEntry::query()
             ->whereIn('tanggal', $dates)
@@ -368,65 +378,77 @@ class ProductionInsightController extends Controller
                 continue; // kode ini tidak masuk kelompok mana pun
             }
             $tgl = $b->tanggal->format('Y-m-d');
-            $perTanggal[$tgl][$kelompok] ??= $kosong;
-            $perTanggal[$tgl][$kelompok]['ekor'] += (int) $b->ekor;
-            $perTanggal[$tgl][$kelompok]['kg'] += (float) $b->berat;
+            $jenis = $this->mapKodeProdukKeJenisPo((string) $b->kode) ?? '';
+            $perTanggal[$tgl][$jenis][$kelompok] ??= $kosong;
+            $perTanggal[$tgl][$jenis][$kelompok]['ekor'] += (int) $b->ekor;
+            $perTanggal[$tgl][$jenis][$kelompok]['kg'] += (float) $b->berat;
         }
 
-        $poPerTanggal = PurchaseOrder::query()
+        // Semua PO pada tanggal-tanggal tsb (siapa pun), per tanggal + jenis.
+        $poPerJenis = PurchaseOrder::query()
             ->whereIn('tanggal', $dates)
-            ->get(['tanggal', 'nomor_po'])
-            ->groupBy(fn (PurchaseOrder $po) => $po->tanggal->format('Y-m-d'))
+            ->get(['tanggal', 'jenis_po', 'nomor_po'])
+            ->groupBy(fn (PurchaseOrder $po) => $po->tanggal->format('Y-m-d').'|'.$po->jenis_po)
             ->map(fn ($g) => $g->pluck('nomor_po')->unique()->values());
 
         $target = $targetNomor->flip();
+        $hariAmbigu = [];
 
-        foreach ($perTanggal as $tgl => $kel) {
-            $nomors = $poPerTanggal->get($tgl, collect());
-            $kgHari = array_sum(array_column($kel, 'kg'));
-            $ekorHari = (int) array_sum(array_column($kel, 'ekor'));
+        foreach ($perTanggal as $tgl => $perJenis) {
+            foreach ($perJenis as $jenis => $kel) {
+                $kgGrup = array_sum(array_column($kel, 'kg'));
+                $ekorGrup = (int) array_sum(array_column($kel, 'ekor'));
 
-            if ($nomors->count() > 1) {
-                foreach ($nomors as $n) {
-                    if ($target->has($n)) {
-                        $hasil['ambiguPo'][$n] = true;
+                $nomors = $jenis === '' ? collect() : $poPerJenis->get($tgl.'|'.$jenis, collect());
+
+                if ($nomors->isEmpty()) {
+                    $hasil['tidakTerpetakan']['kg'] += $kgGrup;
+                    $hasil['tidakTerpetakan']['ekor'] += $ekorGrup;
+                    continue;
+                }
+
+                if ($nomors->count() > 1) {
+                    if ($nomors->contains(fn ($n) => $target->has($n))) {
+                        foreach ($nomors as $n) {
+                            if ($target->has($n)) {
+                                $hasil['ambiguPo'][$n] = true;
+                            }
+                        }
+                        $hariAmbigu[$tgl] = true;
+                        $hasil['ambiguTotal']['kg'] += $kgGrup;
                     }
+                    continue;
                 }
-                if ($nomors->contains(fn ($n) => $target->has($n))) {
-                    $hasil['ambiguTotal']['hari']++;
-                    $hasil['ambiguTotal']['kg'] += $kgHari;
+
+                $nomor = $nomors->first();
+                if (! $target->has($nomor)) {
+                    continue; // milik PO lain di luar filter yang sedang dilihat
                 }
-                continue;
+
+                $agg = $hasil['perPo'][$nomor] ?? array_merge(
+                    array_fill_keys(self::TALLY_KELOMPOK, $kosong),
+                    ['kgTotal' => 0.0, 'ekorTotal' => 0, 'hari' => 0]
+                );
+
+                $rincian = [];
+                foreach (self::TALLY_KELOMPOK as $k) {
+                    $x = $kel[$k] ?? $kosong;
+                    $agg[$k]['ekor'] += $x['ekor'];
+                    $agg[$k]['kg'] += $x['kg'];
+                    $rincian[$k] = ['ekor' => $x['ekor'], 'kg' => $this->r($x['kg'])];
+                }
+                $agg['kgTotal'] += $kgGrup;
+                $agg['ekorTotal'] += $ekorGrup;
+                $agg['hari']++;
+                $hasil['perPo'][$nomor] = $agg;
+
+                $hasil['hari'][$nomor][] = [
+                    'tanggal'  => $tgl,
+                    'kelompok' => $rincian,
+                    'kg'       => $this->r($kgGrup),
+                    'ekor'     => $ekorGrup,
+                ];
             }
-
-            $nomor = $nomors->first();
-            if ($nomor === null || ! $target->has($nomor)) {
-                continue;
-            }
-
-            $agg = $hasil['perPo'][$nomor] ?? array_merge(
-                array_fill_keys(self::TALLY_KELOMPOK, $kosong),
-                ['kgTotal' => 0.0, 'ekorTotal' => 0, 'hari' => 0]
-            );
-
-            $rincian = [];
-            foreach (self::TALLY_KELOMPOK as $k) {
-                $x = $kel[$k] ?? $kosong;
-                $agg[$k]['ekor'] += $x['ekor'];
-                $agg[$k]['kg'] += $x['kg'];
-                $rincian[$k] = ['ekor' => $x['ekor'], 'kg' => $this->r($x['kg'])];
-            }
-            $agg['kgTotal'] += $kgHari;
-            $agg['ekorTotal'] += $ekorHari;
-            $agg['hari']++;
-            $hasil['perPo'][$nomor] = $agg;
-
-            $hasil['hari'][$nomor][] = [
-                'tanggal'  => $tgl,
-                'kelompok' => $rincian,
-                'kg'       => $this->r($kgHari),
-                'ekor'     => $ekorHari,
-            ];
         }
 
         foreach ($hasil['perPo'] as $n => $agg) {
@@ -435,7 +457,9 @@ class ProductionInsightController extends Controller
             }
             $hasil['perPo'][$n]['kgTotal'] = $this->r($agg['kgTotal']);
         }
+        $hasil['ambiguTotal']['hari'] = count($hariAmbigu);
         $hasil['ambiguTotal']['kg'] = $this->r($hasil['ambiguTotal']['kg']);
+        $hasil['tidakTerpetakan']['kg'] = $this->r($hasil['tidakTerpetakan']['kg']);
 
         return $hasil;
     }
@@ -457,13 +481,14 @@ class ProductionInsightController extends Controller
         $netto = (float) $dengan->sum('lb.kgNetto');
 
         return [
-            'jumlahPo'   => $dengan->count(),
-            'kelompok'   => $kelompok,
-            'ekor'       => (int) $dengan->sum('tally.ekorTotal'),
-            'kg'         => $this->r($kg),
-            'yieldPct'   => $netto > 0 ? $this->r($kg / $netto * 100) : null,
-            'ambiguHari' => $tally['ambiguTotal']['hari'],
-            'ambiguKg'   => $this->r($tally['ambiguTotal']['kg']),
+            'jumlahPo'          => $dengan->count(),
+            'kelompok'          => $kelompok,
+            'ekor'              => (int) $dengan->sum('tally.ekorTotal'),
+            'kg'                => $this->r($kg),
+            'yieldPct'          => $netto > 0 ? $this->r($kg / $netto * 100) : null,
+            'ambiguHari'        => $tally['ambiguTotal']['hari'],
+            'ambiguKg'          => $this->r($tally['ambiguTotal']['kg']),
+            'tidakTerpetakanKg' => $this->r($tally['tidakTerpetakan']['kg']),
         ];
     }
 
