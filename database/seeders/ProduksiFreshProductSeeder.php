@@ -41,6 +41,7 @@ class ProduksiFreshProductSeeder extends Seeder
         ['code' => '76', 'name' => 'CEKER BY PRODUCT FRESH', 'type' => 'byproduct', 'category_code' => '05', 'category' => 'by_product'],
         ['code' => '77', 'name' => 'USUS FRESH', 'type' => 'byproduct', 'category_code' => '05', 'category' => 'by_product'],
         ['code' => '98', 'name' => 'Lemak By Produk', 'type' => 'byproduct', 'category_code' => '05', 'category' => 'by_product'],
+        ['code' => '99', 'name' => 'Empedu', 'type' => 'byproduct', 'category_code' => '05', 'category' => 'by_product'],
     ];
 
     public function run(): void
