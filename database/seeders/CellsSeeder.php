@@ -500,7 +500,7 @@ class CellsSeeder extends Seeder
             ['kode_cell' => '4B02', 'cold_storage' => 'CS 04', 'lantai' => 'LANTAI 2', 'kapasitas_max' => 42, 'kapasitas_max_kg' => 684.6],
             ['kode_cell' => '4B03', 'cold_storage' => 'CS 04', 'lantai' => 'LANTAI 2', 'kapasitas_max' => 42, 'kapasitas_max_kg' => 684.6],
             ['kode_cell' => '4B04', 'cold_storage' => 'CS 04', 'lantai' => 'LANTAI 2', 'kapasitas_max' => 42, 'kapasitas_max_kg' => 684.6],
-            ['kode_cell' => '4B05', 'cold_storage' => 'CS 04', 'lantai' => 'LANTAI 2', 'kapasitas_max' => 42, 'kapasitas_max_kg' => 684.6],
+            ['kode_cell' => '4B05', 'cold_storage' => 'CS 04', 'lantai' => 'LANTAI 2', 'kapasitas_max' => 84, 'kapasitas_max_kg' => 2436],
             ['kode_cell' => '4B06', 'cold_storage' => 'CS 04', 'lantai' => 'LANTAI 2', 'kapasitas_max' => 42, 'kapasitas_max_kg' => 684.6],
             ['kode_cell' => '4B07', 'cold_storage' => 'CS 04', 'lantai' => 'LANTAI 2', 'kapasitas_max' => 42, 'kapasitas_max_kg' => 684.6],
             ['kode_cell' => '4B08', 'cold_storage' => 'CS 04', 'lantai' => 'LANTAI 2', 'kapasitas_max' => 42, 'kapasitas_max_kg' => 684.6],

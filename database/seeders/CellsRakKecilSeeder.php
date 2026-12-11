@@ -62,11 +62,7 @@ class CellsRakKecilSeeder extends Seeder
             ['kode_cell' => '2C43 (RK)', 'cold_storage' => 'CS 02', 'lantai' => 'LANTAI 3', 'kapasitas_max' => 30, 'kapasitas_max_kg' => 669],
             ['kode_cell' => '2C45 (RK)', 'cold_storage' => 'CS 02', 'lantai' => 'LANTAI 3', 'kapasitas_max' => 30, 'kapasitas_max_kg' => 669],
             ['kode_cell' => '2C48 (RK)', 'cold_storage' => 'CS 02', 'lantai' => 'LANTAI 3', 'kapasitas_max' => 30, 'kapasitas_max_kg' => 669],
-            ['kode_cell' => '1A07 (RK)', 'cold_storage' => 'CS 01', 'lantai' => 'LANTAI 1', 'kapasitas_max' => 28, 'kapasitas_max_kg' => 568.4],
-            ['kode_cell' => '1A12 (RK)', 'cold_storage' => 'CS 01', 'lantai' => 'LANTAI 1', 'kapasitas_max' => 28, 'kapasitas_max_kg' => 568.4],
-            ['kode_cell' => '1A43 (RK)', 'cold_storage' => 'CS 01', 'lantai' => 'LANTAI 1', 'kapasitas_max' => 28, 'kapasitas_max_kg' => 568.4],
-            ['kode_cell' => '1A45 (RK)', 'cold_storage' => 'CS 01', 'lantai' => 'LANTAI 1', 'kapasitas_max' => 28, 'kapasitas_max_kg' => 428.4],
-            ['kode_cell' => '1A48 (RK)', 'cold_storage' => 'CS 01', 'lantai' => 'LANTAI 1', 'kapasitas_max' => 28, 'kapasitas_max_kg' => 428.4],
+            
             ['kode_cell' => '1B07 (RK)', 'cold_storage' => 'CS 01', 'lantai' => 'LANTAI 2', 'kapasitas_max' => 24, 'kapasitas_max_kg' => 511.2],
             ['kode_cell' => '1B12 (RK)', 'cold_storage' => 'CS 01', 'lantai' => 'LANTAI 2', 'kapasitas_max' => 24, 'kapasitas_max_kg' => 511.2],
             ['kode_cell' => '1B43 (RK)', 'cold_storage' => 'CS 01', 'lantai' => 'LANTAI 2', 'kapasitas_max' => 24, 'kapasitas_max_kg' => 511.2],
