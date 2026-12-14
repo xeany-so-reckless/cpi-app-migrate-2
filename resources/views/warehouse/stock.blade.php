@@ -386,6 +386,7 @@
     @php
         $currentUser = auth()->guard('tally')->user();
         $canTransfer = $currentUser && $currentUser->hasAnyRole(['admin_gudang', 'supervisor_gudang']);
+        $isManager = $currentUser && $currentUser->hasAnyRole(['manager']);
     @endphp
 
     <nav>
@@ -451,7 +452,7 @@
         </button>
         <input type="file" id="excelUploadInput" accept=".xlsx,.xls" style="display:none;" onchange="handleExcelUpload(this)">
 
-        @if($canTransfer)
+        @if($canTransfer && ! $isManager)
         <button class="btn-transfer" onclick="document.getElementById('saldoAwalInput').click()">
             <span class="material-symbols-outlined" style="font-size:16px; vertical-align:middle;">inventory_2</span> Upload Cell Simpanan
         </button>
@@ -485,6 +486,7 @@
     <script>
         const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
         const canTransfer = @json($canTransfer);
+        const isManager = @json($isManager);
 
         let allStockData = [];
         let expandedCells = new Set();
@@ -1102,10 +1104,11 @@
                     <div class="transfer-actions">
                         <button type="button" class="btn-link" onclick="selectAllCell(${cellId}, true)">Pilih semua</button>
                         <button type="button" class="btn-link" onclick="selectAllCell(${cellId}, false)">Kosongkan pilihan</button>
+                        ${isManager ? '' : `
                         <button type="button" class="btn-transfer" ${count === 0 ? 'disabled' : ''} onclick="startTransfer(${cellId}, 'simpanan')">
                             <span class="material-symbols-outlined" style="font-size:16px;">move_down</span>
                             ${dariSimpanan ? 'Pindahkan ke Cell Biasa' : 'Pindahkan ke Cell Simpanan'}
-                        </button>
+                        </button>`}
                         ${dariSimpanan ? '' : `
                         <button type="button" class="btn-transfer" style="background:var(--ice); border-color:var(--ice); color:#05141a;" ${count === 0 ? 'disabled' : ''} onclick="startTransfer(${cellId}, 'biasa')">
                             <span class="material-symbols-outlined" style="font-size:16px;">swap_horiz</span>

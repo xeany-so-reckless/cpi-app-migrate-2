@@ -62,6 +62,11 @@ class StockController extends Controller
         $query = Cell::with(['currentProduct:id,code,name,category'])
             ->where('is_active', true);
 
+        // Manager tidak melihat cell simpanan (baris maupun bag/kg-nya).
+        if ($this->sembunyikanSimpanan($request)) {
+            $query->where('is_simpanan', false);
+        }
+
         if ($request->filled('cold_storage')) {
             $query->where('cold_storage', $request->query('cold_storage'));
         }
@@ -357,8 +362,12 @@ class StockController extends Controller
      * bag + 'asalCell' kalau bag itu hasil pemindahan) supaya frontend bisa
      * menampilkan checkbox per bag. 'kgBags' tetap ada untuk kompatibilitas.
      */
-    public function batches(Cell $cell): JsonResponse
+        public function batches(Request $request, Cell $cell): JsonResponse
     {
+        $sembunyi = $this->sembunyikanSimpanan($request);
+
+        abort_if($sembunyi && $cell->isSimpanan(), 403, 'Anda tidak memiliki akses ke cell ini.');
+
         $fisik = collect($cell->daftarBagFisik(true));
 
         if ($fisik->isEmpty()) {
@@ -368,18 +377,20 @@ class StockController extends Controller
         $kodeCellAsal = Cell::whereIn(
             'id',
             $fisik->pluck('asal_cell_id')->filter()->unique()->values()->all()
-        )->pluck('kode_cell', 'id');
+        )
+            ->when($sembunyi, fn ($q) => $q->where('is_simpanan', false))
+            ->pluck('kode_cell', 'id');
 
         $batches = $fisik
             ->groupBy('batch_id')
-            ->map(function ($items) use ($kodeCellAsal) {
+            ->map(function ($items) use ($kodeCellAsal, $sembunyi) {
                 $batch = $items->first()['batch'];
 
                 $bags = $items->map(fn ($item) => [
                     'nomorBag' => $item['nomor_bag'],
                     'kg'       => $item['kg'],
                     'asalCell' => $item['asal_cell_id']
-                        ? $kodeCellAsal->get($item['asal_cell_id'], '-')
+                        ? $kodeCellAsal->get($item['asal_cell_id'], $sembunyi ? null : '-')
                         : null,
                 ])->values()->all();
 
@@ -394,8 +405,10 @@ class StockController extends Controller
      * Daftar 6 cell simpanan beserta sisa kapasitas live (bag & kg) -
      * tujuan pemindahan dari cell BIASA.
      */
-    public function tujuanSimpanan(): JsonResponse
+        public function tujuanSimpanan(Request $request): JsonResponse
     {
+        abort_if($this->sembunyikanSimpanan($request), 403, 'Anda tidak memiliki akses untuk aksi ini.');
+
         $cells = Cell::where('is_simpanan', true)
             ->where('is_active', true)
             ->orderBy('kode_cell')
@@ -526,7 +539,11 @@ class StockController extends Controller
             }
 
             $dariSimpanan = $from->isSimpanan();
-            $keSimpanan = $to->isSimpanan();
+             $keSimpanan = $to->isSimpanan();
+
+            if ($user->hasAnyRole(['manager']) && ($dariSimpanan || $keSimpanan)) {
+                abort(403, 'Anda tidak memiliki akses untuk aksi ini.');
+            }
 
             if ($dariSimpanan && $keSimpanan) {
                 abort(422, 'Pemindahan antar cell simpanan tidak diperbolehkan.');
@@ -1072,6 +1089,17 @@ class StockController extends Controller
         $filterProduk($q);
 
         return $q;
+    }
+
+        /**
+     * True kalau user yang login punya role manager. Dicek dari role
+     * manager-nya, karena akun manager juga memegang role admin/SPV.
+     */
+    private function sembunyikanSimpanan(Request $request): bool
+    {
+        $user = $request->user('tally');
+
+        return $user !== null && $user->hasAnyRole(['manager']);
     }
 
     /**

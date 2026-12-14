@@ -21,6 +21,7 @@ class AuthController extends Controller
         // Kalau sudah login & rolenya sesuai, langsung lempar ke halaman
         // Stock Warehouse - tidak perlu login ulang.
         $user = Auth::guard('tally')->user();
+        /** @var User|null $user */
         if ($user && $user->hasAnyRole(self::ALLOWED_ROLES)) {
             return redirect()->route('warehouse.stock.index');
         }
