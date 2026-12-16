@@ -1285,7 +1285,7 @@
             //    diabaikan, hanya bag yang dicek.
             const opsi = tujuan.map(t => {
                 const cukupBag = Number(t.sisa) >= summary.count;
-                const ok = cukupBag;
+                const ok = !keBiasa || cukupBag; // !keBiasa = tujuan cell simpanan
 
                 return `
                     <label style="display:flex; align-items:center; gap:10px; padding:9px 12px; border:1px solid #d5dde5; border-radius:8px; margin-bottom:8px; cursor:${ok ? 'pointer' : 'not-allowed'}; opacity:${ok ? 1 : 0.5};">
@@ -1293,7 +1293,9 @@
                         <span style="font-size:13px;">
                             <b>${esc(t.kodeCell)}</b>
                             &mdash; sisa ${fmtNum(t.sisa)} bag / ${t.sisaKg === null ? '-' : fmtNum(t.sisaKg) + ' kg'}
-                            ${ok ? '' : '<span style="color:#dc2626;">(kapasitas tidak cukup)</span>'}
+                            ${cukupBag ? '' : ok
+                                ? `<span style="color:#b45309;">(terisi ${fmtNum(t.terpakai)} / ${fmtNum(t.kapasitasMax)} bag, tetap bisa diisi)</span>`
+                                : '<span style="color:#dc2626;">(kapasitas tidak cukup)</span>'}
                         </span>
                     </label>
                 `;

@@ -612,11 +612,13 @@ class StockController extends Controller
             $jumlahBag = count($rows);
             $totalKg = round($totalKg, 2);
 
-            // Cek kapasitas tujuan - hanya batas bag yang dipatuhi.
-            // Batas kg diabaikan untuk semua arah pemindahan.
-            $sisaBag = $to->sisaKapasitas();
-            if ($jumlahBag > $sisaBag) {
-                abort(422, "Kapasitas Cell {$to->kode_cell} tidak cukup. Sisa {$sisaBag} bag, sedangkan yang dipindah {$jumlahBag} bag.");
+                        // Cek kapasitas tujuan - hanya batas bag, dan hanya untuk cell biasa.
+            // Cell simpanan boleh melebihi kapasitas. Batas kg diabaikan.
+            if (! $keSimpanan) {
+                $sisaBag = $to->sisaKapasitas();
+                if ($jumlahBag > $sisaBag) {
+                    abort(422, "Kapasitas Cell {$to->kode_cell} tidak cukup. Sisa {$sisaBag} bag, sedangkan yang dipindah {$jumlahBag} bag.");
+                }
             }
 
             foreach ($rows as $row) {
