@@ -156,6 +156,7 @@ Route::prefix('serah-terima')->name('serahterima.')->group(function () {
 
         Route::get('/', [SerahTerimaController::class, 'index'])->name('index');
         Route::get('/data', [SerahTerimaController::class, 'data'])->name('data');
+        Route::get('/simpanan', [SerahTerimaController::class, 'simpanan'])->name('simpanan');
 
         // --- BARU: Reservasi Cell oleh TWH (sebelum TPR input batch) ---
         Route::get('/cells', [SerahTerimaController::class, 'listCells'])->name('cells.index');

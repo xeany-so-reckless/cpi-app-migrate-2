@@ -8,6 +8,8 @@ use App\Models\CellReservation;
 use App\Models\Product;
 use App\Models\SerahTerimaBatch;
 use App\Support\ActivityLogger;
+use App\Support\BagLokasiEfektif;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -33,27 +35,77 @@ class SerahTerimaController extends Controller
         ]);
     }
 
+    private const RELASI_BATCH = ['produk', 'tallyProduksi', 'tallyGudang', 'adminGudang', 'supervisor', 'cellReservation'];
+
     /**
      * Menggantikan getDataByDate() di code.gs.
-     * Filter tanggal pakai prefix kode_produksi, bukan kolom tanggal asli
-     * (tetap konsisten dengan cara kerja aslinya).
+     *
+     * REVISI pemindahan simpanan: filter tanggal sekarang memakai TANGGAL
+     * EFEKTIF per bag (lihat App\Support\BagLokasiEfektif), bukan lagi
+     * prefix kode_produksi. Bag yang belum pernah dipindah tetap muncul di
+     * tanggal produksinya; bag yang kembali dari simpanan muncul di tanggal
+     * kembalinya dengan cell baru; bag yang sedang di simpanan tidak muncul
+     * di sini (lihat simpanan()). kode_produksi tidak pernah berubah.
      */
     public function data(Request $request): JsonResponse
     {
         $tanggal = $request->query('tanggal');
+        $tgl = $tanggal ? Carbon::parse($tanggal)->format('Y-m-d') : null;
 
-        $query = SerahTerimaBatch::with(['produk', 'tallyProduksi', 'tallyGudang', 'adminGudang', 'supervisor', 'cellReservation'])
+        $query = SerahTerimaBatch::with(self::RELASI_BATCH)
             ->where('kode_produksi', 'not like', 'SALDO-%') // batch saldo awal cell simpanan disembunyikan
             ->orderBy('id');
 
-        if ($tanggal) {
-            $prefix = SerahTerimaBatch::getKodeDatePrefix($tanggal);
-            $query->where('kode_produksi', 'like', $prefix.'%');
+        if ($tgl) {
+            $kembaliIds = BagLokasiEfektif::batchIdKembaliPada($tgl, $tgl);
+
+            $query->where(function ($q) use ($tgl, $kembaliIds) {
+                $q->whereDate('tanggal_produksi', $tgl);
+
+                if ($kembaliIds) {
+                    $q->orWhereIn('id', $kembaliIds);
+                }
+            });
         }
 
-        $batches = $query->get()->map(fn (SerahTerimaBatch $b) => $this->formatBatch($b));
+        $batches = $query->get();
+        $kolom = BagLokasiEfektif::kolom($batches, BagLokasiEfektif::hitung($batches));
 
-        return response()->json($batches);
+        $hasil = collect($kolom)
+            ->filter(fn (array $k) => ! $k['di_simpanan'] && (! $tgl || $k['tanggal'] === $tgl))
+            ->map(fn (array $k) => $this->formatBatch($k['batch'], $k))
+            ->values();
+
+        return response()->json($hasil);
+    }
+
+    /**
+     * BARU - Data tab "Simpanan": bag yang SAAT INI berada di cell
+     * simpanan (1C01-1C06), dikelompokkan per batch & cell simpanan.
+     * Tanpa filter tanggal. Batch SALDO- tetap disembunyikan.
+     */
+    public function simpanan(Request $request): JsonResponse
+    {
+        $ids = BagLokasiEfektif::batchIdPernahMasukSimpanan();
+
+        if (! $ids) {
+            return response()->json([]);
+        }
+
+        $batches = SerahTerimaBatch::with(self::RELASI_BATCH)
+            ->where('kode_produksi', 'not like', 'SALDO-%')
+            ->whereIn('id', $ids)
+            ->orderBy('id')
+            ->get();
+
+        $kolom = BagLokasiEfektif::kolom($batches, BagLokasiEfektif::hitung($batches));
+
+        $hasil = collect($kolom)
+            ->filter(fn (array $k) => $k['di_simpanan'])
+            ->map(fn (array $k) => $this->formatBatch($k['batch'], $k))
+            ->values();
+
+        return response()->json($hasil);
     }
 
     /**
@@ -84,70 +136,93 @@ class SerahTerimaController extends Controller
         $dari = $request->query('dari') ?: now()->subDays(6)->format('Y-m-d');
         $sampai = $request->query('sampai') ?: now()->format('Y-m-d');
 
-        // Ekspresi SQL untuk menjumlahkan kg_bag_1 s.d kg_bag_10 jadi total kg
-        // per baris, dilakukan di level SQL (bukan tarik semua row lalu
-        // diolah di PHP) supaya tetap ringan meskipun data sudah banyak.
-        $kgSumExpr = collect(range(1, 10))
-            ->map(fn ($i) => "COALESCE(kg_bag_{$i}, 0)")
-            ->implode(' + ');
+        // REVISI pemindahan simpanan: dihitung PER BAG berdasarkan tanggal &
+        // cell efektif (BagLokasiEfektif), bukan SUM di SQL. Bag yang sedang
+        // di cell simpanan tidak dihitung; bag yang kembali dari simpanan
+        // dihitung di tanggal kembalinya dengan cell barunya. Bag reject
+        // tetap dihitung (semantik lama tidak berubah). Batch SALDO- dikecualikan.
+        $kembaliIds = BagLokasiEfektif::batchIdKembaliPada($dari, $sampai);
 
-        $baseQuery = DB::table('serah_terima_batches')
-            ->where('serah_terima_batches.kode_produksi', 'not like', 'SALDO-%') // bukan produksi baru
-            ->whereBetween('tanggal_produksi', [$dari, $sampai]);
+        $batches = SerahTerimaBatch::with('produk:id,code,name')
+            ->where('kode_produksi', 'not like', 'SALDO-%')
+            ->where(function ($q) use ($dari, $sampai, $kembaliIds) {
+                $q->whereBetween('tanggal_produksi', [$dari, $sampai]);
 
-        // 1. Ringkasan total untuk rentang terpilih
-        $summaryRow = (clone $baseQuery)
-            ->selectRaw("SUM(jumlah_bag) as total_bag, SUM({$kgSumExpr}) as total_kg, COUNT(*) as total_batch")
-            ->first();
-
-        // 2. Trend per tanggal (buat grafik)
-        $trend = (clone $baseQuery)
-            ->selectRaw("tanggal_produksi, SUM(jumlah_bag) as total_bag, SUM({$kgSumExpr}) as total_kg")
-            ->groupBy('tanggal_produksi')
-            ->orderBy('tanggal_produksi')
+                if ($kembaliIds) {
+                    $q->orWhereIn('id', $kembaliIds);
+                }
+            })
             ->get();
 
-        // 3. Breakdown per produk
-        $perProduk = (clone $baseQuery)
-            ->join('products', 'products.id', '=', 'serah_terima_batches.produk_id')
-            ->selectRaw("products.code as kode_produk, products.name as nama_produk, SUM(serah_terima_batches.jumlah_bag) as total_bag, SUM({$kgSumExpr}) as total_kg")
-            ->groupBy('products.id', 'products.code', 'products.name')
-            ->orderByDesc('total_bag')
-            ->get();
+        $lokasi = BagLokasiEfektif::hitung($batches);
 
-        // 4. Breakdown per cell
-        $perCell = (clone $baseQuery)
-            ->whereNotNull('kode_cell')
-            ->selectRaw("kode_cell, SUM(jumlah_bag) as total_bag, SUM({$kgSumExpr}) as total_kg, COUNT(*) as total_batch")
-            ->groupBy('kode_cell')
-            ->orderByDesc('total_bag')
-            ->get();
+        $totalBag = 0;
+        $totalKg = 0.0;
+        $batchSet = [];
+        $trend = [];
+        $perProduk = [];
+        $perCell = [];
+
+        foreach ($batches as $batch) {
+            foreach ($lokasi[$batch->id] ?? [] as $nomor => $l) {
+                if ($l['di_simpanan'] || $l['tanggal'] < $dari || $l['tanggal'] > $sampai) {
+                    continue;
+                }
+
+                $kg = (float) $batch->{"kg_bag_{$nomor}"};
+
+                $totalBag++;
+                $totalKg += $kg;
+                $batchSet[$batch->id] = true;
+
+                $tgl = $l['tanggal'];
+                $trend[$tgl]['bag'] = ($trend[$tgl]['bag'] ?? 0) + 1;
+                $trend[$tgl]['kg'] = ($trend[$tgl]['kg'] ?? 0) + $kg;
+
+                $pid = $batch->produk_id;
+                $perProduk[$pid]['kode'] = $batch->produk->code ?? '-';
+                $perProduk[$pid]['nama'] = $batch->produk->name ?? '-';
+                $perProduk[$pid]['bag'] = ($perProduk[$pid]['bag'] ?? 0) + 1;
+                $perProduk[$pid]['kg'] = ($perProduk[$pid]['kg'] ?? 0) + $kg;
+
+                if ($l['kode_cell'] !== null && $l['kode_cell'] !== '') {
+                    $c = $l['kode_cell'];
+                    $perCell[$c]['bag'] = ($perCell[$c]['bag'] ?? 0) + 1;
+                    $perCell[$c]['kg'] = ($perCell[$c]['kg'] ?? 0) + $kg;
+                    $perCell[$c]['batch'][$batch->id] = true;
+                }
+            }
+        }
+
+        ksort($trend);
+        uasort($perProduk, fn ($a, $b) => $b['bag'] <=> $a['bag']);
+        uasort($perCell, fn ($a, $b) => $b['bag'] <=> $a['bag']);
 
         return response()->json([
             'summary' => [
                 'dari'        => $dari,
                 'sampai'      => $sampai,
-                'total_bag'   => (int) ($summaryRow->total_bag ?? 0),
-                'total_kg'    => round((float) ($summaryRow->total_kg ?? 0), 1),
-                'total_batch' => (int) ($summaryRow->total_batch ?? 0),
+                'total_bag'   => $totalBag,
+                'total_kg'    => round($totalKg, 1),
+                'total_batch' => count($batchSet),
             ],
-            'trend' => $trend->map(fn ($t) => [
-                'tanggal'   => $t->tanggal_produksi,
-                'total_bag' => (int) $t->total_bag,
-                'total_kg'  => round((float) $t->total_kg, 1),
-            ]),
-            'per_produk' => $perProduk->map(fn ($p) => [
-                'kode_produk' => $p->kode_produk,
-                'nama_produk' => $p->nama_produk,
-                'total_bag'   => (int) $p->total_bag,
-                'total_kg'    => round((float) $p->total_kg, 1),
-            ]),
-            'per_cell' => $perCell->map(fn ($c) => [
-                'kode_cell'   => $c->kode_cell,
-                'total_bag'   => (int) $c->total_bag,
-                'total_kg'    => round((float) $c->total_kg, 1),
-                'total_batch' => (int) $c->total_batch,
-            ]),
+            'trend' => collect($trend)->map(fn ($t, $tgl) => [
+                'tanggal'   => $tgl,
+                'total_bag' => (int) $t['bag'],
+                'total_kg'  => round((float) $t['kg'], 1),
+            ])->values(),
+            'per_produk' => collect($perProduk)->map(fn ($p) => [
+                'kode_produk' => $p['kode'],
+                'nama_produk' => $p['nama'],
+                'total_bag'   => (int) $p['bag'],
+                'total_kg'    => round((float) $p['kg'], 1),
+            ])->values(),
+            'per_cell' => collect($perCell)->map(fn ($c, $kode) => [
+                'kode_cell'   => (string) $kode,
+                'total_bag'   => (int) $c['bag'],
+                'total_kg'    => round((float) $c['kg'], 1),
+                'total_batch' => count($c['batch']),
+            ])->values(),
         ]);
     }
 
@@ -439,6 +514,21 @@ public function cancelCellReservation(Request $request, CellReservation $reserva
         $user = $request->user('tally');
         $kodeProduksiLama = $batch->kode_produksi;
 
+        // Batch yang bag-nya pernah dipindah (Warehouse Stock) tidak boleh
+        // dikoreksi, siapa pun rolenya (termasuk Supervisor), supaya data
+        // pemindahan tidak jadi tidak sinkron.
+        if (BagLokasiEfektif::pernahDipindah($batch->id)) {
+            $this->catatLog(
+                'update',
+                "DITOLAK: {$user->employee_code} ({$user->name}) mencoba mengoreksi {$kodeProduksiLama} tapi bag-nya sudah pernah dipindah",
+                $user
+            );
+
+            return response()->json([
+                'message' => 'Data tidak bisa dikoreksi karena sebagian/seluruh bag batch ini sudah pernah dipindahkan di Warehouse Stock.',
+            ], 422);
+        }
+
         if ($user->hasRole('tally_produksi') && $this->isLockedByGudang($batch)) {
             $this->catatLog(
                 'update',
@@ -697,6 +787,18 @@ public function cancelCellReservation(Request $request, CellReservation $reserva
         $kodeProduksi = $batch->kode_produksi;
         $noTrolly = $batch->no_trolly;
 
+        if (BagLokasiEfektif::pernahDipindah($batch->id)) {
+            $this->catatLog(
+                'delete',
+                "DITOLAK: {$user->employee_code} ({$user->name}) mencoba menghapus {$kodeProduksi} tapi bag-nya sudah pernah dipindah",
+                $user
+            );
+
+            return response()->json([
+                'message' => 'Data tidak bisa dihapus karena sebagian/seluruh bag batch ini sudah pernah dipindahkan di Warehouse Stock.',
+            ], 422);
+        }
+
         // Ringkasan harus dibuat SEBELUM delete, karena setelahnya isinya hilang.
         $ringkas = $this->ringkasBatch($batch);
 
@@ -841,20 +943,46 @@ public function cancelCellReservation(Request $request, CellReservation $reserva
         return false;
     }
 
-    private function formatBatch(SerahTerimaBatch $b): array
+    /**
+     * Format satu KOLOM tabel Serah Terima (satu batch x status x tanggal
+     * efektif x cell efektif). $kolom berasal dari BagLokasiEfektif::kolom().
+     *
+     * kgBags/statusBags tetap 10 slot milik batch (index = nomor bag - 1),
+     * supaya verifikasi per bag (bagIndex 0-based) tetap mengenai bag yang
+     * benar. Slot yang ada di kolom ini ditunjukkan oleh bagSlots (1-based).
+     */
+    private function formatBatch(SerahTerimaBatch $b, array $kolom): array
     {
+        $slots = $kolom['bag_slots'];
+
+        $totalKg = 0.0;
+        foreach ($slots as $n) {
+            if ($b->{"status_bag_{$n}"} !== 'TOLAK (REJECT)') {
+                $totalKg += (float) $b->{"kg_bag_{$n}"};
+            }
+        }
+
+        $waktu = $kolom['waktu'];
+
         return [
             'colIndex'          => $b->id,
+            'kolomKey'          => $b->id.'|'.($kolom['di_simpanan'] ? 'S' : 'R').'|'.$kolom['tanggal'].'|'.$kolom['kode_cell'],
             'id'                => $b->kode_produksi,
-            'timestamp'         => $b->created_at->format('d/m/Y H:i:s'),
+            'timestamp'         => ($waktu ?: $b->created_at)->format('d/m/Y H:i:s'),
+            'tanggalEfektif'    => $kolom['tanggal'],
             'noTrolly'          => $b->no_trolly,
             'namaItem'          => $b->produk->name ?? '-',
             'kodeItem'          => $b->produk->code ?? '',
-            'jumlahBag'         => $b->jumlah_bag,
+            'jumlahBag'         => count($slots),
+            'bagSlots'          => array_values($slots),
             'kgBags'            => $b->kg_bags_array,
             'statusBags'        => $b->status_bags_array,
-            'totalKg'           => $b->total_kg,
-            'kodeCell'          => $b->kode_cell,
+            'totalKg'           => $totalKg,
+            'kodeCell'          => $kolom['kode_cell'],
+            'diSimpanan'        => $kolom['di_simpanan'],
+            'kembaliDariSimpanan' => $kolom['kembali_dari_simpanan'],
+            'asalSimpanan'      => $kolom['asal_simpanan'],
+            'pernahDipindah'    => $kolom['pernah_dipindah'],
             'maxBagAllowed'     => $b->cellReservation->max_bag_allowed ?? null,
             'statusApprove'     => $b->status_approval,
             'statusApproveAdminGudang' => $b->status_approval_admin_gudang,

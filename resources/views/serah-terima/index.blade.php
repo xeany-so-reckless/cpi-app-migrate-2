@@ -419,12 +419,25 @@
             <div class="col-md-{{ $showLeftPanel ? '9' : '12' }}" id="mainTablePanel">
                 <div class="no-print d-flex justify-content-between align-items-center mb-3 bg-white p-3 rounded shadow-sm flex-wrap gap-2">
                     <div class="d-flex align-items-center flex-wrap gap-2">
-                        <span class="fw-bold text-secondary text-uppercase small" style="font-size: 8.5pt;">
-                            <i class="fa-solid fa-calendar-days me-1"></i> Filter Tanggal:
+                        <div class="btn-group btn-group-sm me-2 shadow-sm" role="group" aria-label="Mode tampilan">
+                            <button type="button" id="btnModeReguler" class="btn btn-dark fw-bold" onclick="setViewMode('reguler')">Reguler</button>
+                            <button type="button" id="btnModeSimpanan" class="btn btn-outline-dark fw-bold" onclick="setViewMode('simpanan')">
+                                <i class="fa-solid fa-box-archive me-1"></i> Simpanan
+                            </button>
+                        </div>
+
+                        <div id="dateFilterGroup" class="d-flex align-items-center flex-wrap gap-2">
+                            <span class="fw-bold text-secondary text-uppercase small" style="font-size: 8.5pt;">
+                                <i class="fa-solid fa-calendar-days me-1"></i> Filter Tanggal:
+                            </span>
+                            <input type="date" id="global_filter_tanggal" class="form-control form-control-sm d-inline-block w-auto shadow-sm" onchange="syncAndFilterDate(this.value)">
+                            <button class="btn btn-outline-primary btn-sm fw-bold shadow-sm" onclick="clearDateFilter()">Semua Tanggal</button>
+                            <span id="filter_kode_prefix" class="mono-tag badge bg-dark p-2 shadow-sm" style="font-size: 8.5pt; display: none;"></span>
+                        </div>
+
+                        <span id="simpananInfo" class="badge bg-warning text-dark p-2 shadow-sm d-none" style="font-size: 8.5pt;">
+                            Bag yang sedang berada di cell simpanan (semua tanggal)
                         </span>
-                        <input type="date" id="global_filter_tanggal" class="form-control form-control-sm d-inline-block w-auto shadow-sm" onchange="syncAndFilterDate(this.value)">
-                        <button class="btn btn-outline-primary btn-sm fw-bold shadow-sm" onclick="clearDateFilter()">Semua Tanggal</button>
-                        <span id="filter_kode_prefix" class="mono-tag badge bg-dark p-2 shadow-sm" style="font-size: 8.5pt; display: none;"></span>
                     </div>
 
                     <div class="d-flex gap-2">
@@ -432,13 +445,15 @@
                             <i class="fa-solid fa-arrows-rotate me-1"></i> Refresh
                         </button>
                         @if ($currentUser->hasAnyRole(['supervisor', 'admin_gudang', 'supervisor_gudang']))
-                            <button class="btn btn-success btn-sm shadow-sm fw-bold" onclick="exportToExcel()">
-                                <i class="fa-solid fa-file-excel me-1"></i> Download Excel
-                            </button>
+                            <div id="exportButtons" class="d-flex gap-2">
+                                <button class="btn btn-success btn-sm shadow-sm fw-bold" onclick="exportToExcel()">
+                                    <i class="fa-solid fa-file-excel me-1"></i> Download Excel
+                                </button>
 
-                            <button class="btn btn-danger btn-sm shadow-sm fw-bold" onclick="window.print()">
-                                <i class="fa-solid fa-print me-1"></i> Cetak / PDF (A4 Landscape)
-                            </button>
+                                <button class="btn btn-danger btn-sm shadow-sm fw-bold" onclick="window.print()">
+                                    <i class="fa-solid fa-print me-1"></i> Cetak / PDF (A4 Landscape)
+                                </button>
+                            </div>
                         @endif
                     </div>
                 </div>
@@ -496,6 +511,7 @@
 
         let globalDataList = [];
         let currentDisplayedData = [];
+        let viewMode = 'reguler'; // 'reguler' | 'simpanan'
         let verifiedNamaItem = "";
         let currentReservations = []; // daftar reservasi PENDING untuk dropdown TPR
         let selectedReservationMaxBag = null;
@@ -915,6 +931,7 @@ selectedReservationProdukCode = reservationData ? reservationData.produk_code : 
                     const res = await apiFetch(`/serah-terima/batches`, { method: 'POST', body: JSON.stringify(payload) });
                     alert(res.message);
                     const tglTerpilih = document.getElementById('p_tanggal_produksi').value;
+                    if (viewMode !== 'reguler') setViewMode('reguler', true); // data baru selalu tampil di tab Reguler
                     clearForm();
                     document.getElementById('p_tanggal_produksi').value = tglTerpilih;
                     document.getElementById('global_filter_tanggal').value = tglTerpilih;
@@ -936,6 +953,31 @@ selectedReservationProdukCode = reservationData ? reservationData.produk_code : 
                 refreshData();
             } catch (err) {
                 alert("Gagal verifikasi: " + err.message);
+            }
+        }
+
+        // Untuk kolom hasil pemindahan sebagian: verifikasi HANYA bag yang
+        // ada di kolom ini (bag lain milik batch yang sama tidak disentuh).
+        async function verifikasiSemuaKolom(colIndex, slots, statusBaru) {
+            if (!confirm("Anda yakin ingin meloloskan SEMUA bag pada kolom ini?")) return;
+            document.body.style.cursor = 'wait';
+            try {
+                const d = globalDataList.find(x => x.colIndex === colIndex && JSON.stringify(x.bagSlots) === JSON.stringify(slots));
+                for (const nomor of slots) {
+                    const status = d ? d.statusBags[nomor - 1] : 'PENDING';
+                    if (status !== 'PENDING') continue;
+                    await apiFetch(`/serah-terima/batches/${colIndex}/bag/${nomor - 1}`, {
+                        method: 'POST',
+                        body: JSON.stringify({ status: statusBaru }),
+                    });
+                }
+                alert("Semua bag dalam kolom ini berhasil diverifikasi!");
+                refreshData();
+            } catch (err) {
+                alert("Terjadi kesalahan saat memverifikasi massal: " + err.message);
+                refreshData();
+            } finally {
+                document.body.style.cursor = 'default';
             }
         }
 
@@ -1041,6 +1083,11 @@ selectedReservationProdukCode = reservationData ? reservationData.produk_code : 
             const data = globalDataList.find(d => d.colIndex === colIndex);
             if (!data) return;
 
+            if (data.pernahDipindah) {
+                alert("Data ini tidak bisa dikoreksi karena bag-nya sudah pernah dipindahkan di Warehouse Stock.");
+                return;
+            }
+
             // Jaga-jaga di sisi klien: kalau tally_produksi mencoba masuk mode edit
             // padahal gudang sudah memproses batch ini, tolak di sini juga
             // (server tetap jadi penjaga utama lewat guard di controller).
@@ -1090,11 +1137,29 @@ selectedReservationProdukCode = reservationData ? reservationData.produk_code : 
             syncAndFilterDate(todayStr);
         }
 
+        // Ganti tab Reguler <-> Simpanan. Tab Simpanan tidak punya filter
+        // tanggal, dan tombol Excel / Cetak disembunyikan di sana.
+        function setViewMode(mode, skipRefresh = false) {
+            viewMode = mode;
+            const isSimpanan = mode === 'simpanan';
+
+            document.getElementById('btnModeReguler').className = 'btn fw-bold ' + (isSimpanan ? 'btn-outline-dark' : 'btn-dark');
+            document.getElementById('btnModeSimpanan').className = 'btn fw-bold ' + (isSimpanan ? 'btn-dark' : 'btn-outline-dark');
+            document.getElementById('dateFilterGroup').classList.toggle('d-none', isSimpanan);
+            document.getElementById('simpananInfo').classList.toggle('d-none', !isSimpanan);
+            document.getElementById('exportButtons')?.classList.toggle('d-none', isSimpanan);
+
+            if (!skipRefresh) refreshData();
+        }
+
         async function refreshData() {
             const tglPilih = document.getElementById('global_filter_tanggal').value;
             document.body.style.cursor = 'wait';
             try {
-                const dataList = await apiFetch(`/serah-terima/data?tanggal=${encodeURIComponent(tglPilih)}`);
+                const url = viewMode === 'simpanan'
+                    ? `/serah-terima/simpanan`
+                    : `/serah-terima/data?tanggal=${encodeURIComponent(tglPilih)}`;
+                const dataList = await apiFetch(url);
                 globalDataList = dataList;
                 currentDisplayedData = dataList;
                 renderTable(dataList);
@@ -1131,7 +1196,9 @@ selectedReservationProdukCode = reservationData ? reservationData.produk_code : 
 
             container.innerHTML = "";
             if (dataList.length === 0) {
-                container.innerHTML = `<div class="empty-state">Belum ada data tersedia pada kriteria penyaringan tanggal ini.<br><span style="font-size:12px;">Input data baru akan langsung muncul di sini.</span></div>`;
+                container.innerHTML = viewMode === 'simpanan'
+                    ? `<div class="empty-state">Tidak ada bag yang sedang berada di cell simpanan.</div>`
+                    : `<div class="empty-state">Belum ada data tersedia pada kriteria penyaringan tanggal ini.<br><span style="font-size:12px;">Input data baru akan langsung muncul di sini.</span></div>`;
                 container.style.minHeight = '';
                 return;
             }
@@ -1179,17 +1246,26 @@ selectedReservationProdukCode = reservationData ? reservationData.produk_code : 
                 });
                 tableContent += `</tr></thead><tbody>`;
 
-                tableContent += `<tr class="table-light text-start fw-bold"><td class="text-dark">Tgl/Jam</td>` + targetData.map(d => `<td style="font-size: 6.5pt; font-weight: normal;">${d.timestamp}</td>`).join('') + `</tr>`;
+                tableContent += `<tr class="table-light text-start fw-bold"><td class="text-dark">Tgl/Jam</td>` + targetData.map(d => {
+                    const label = d.diSimpanan ? 'masuk simpanan' : (d.kembaliDariSimpanan ? 'dipindah kembali' : '');
+                    const ket = label ? `<br><span style="font-size:5.5pt; color:var(--muted);">(${label})</span>` : '';
+                    return `<td style="font-size: 6.5pt; font-weight: normal;">${d.timestamp}${ket}</td>`;
+                }).join('') + `</tr>`;
                 tableContent += `<tr><td class="text-start fw-bold">No. Trolly</td>` + targetData.map(d => `<td>${d.noTrolly}</td>`).join('') + `</tr>`;
                 tableContent += `<tr><td class="text-start fw-bold">Nama Item</td>` + targetData.map(d => `<td style="font-size: 7pt; font-weight:bold; color:#2c3e50; line-height: 1.1; word-break: break-word;">${d.namaItem}</td>`).join('') + `</tr>`;
 
                 tableContent += `<tr class="table-light"><td class="text-start fw-bold">Jumlah Bag</td>`;
                 targetData.forEach(d => {
                     let btnSemua = "";
-                    let hasPending = d.statusBags && d.statusBags.some((s, idx) => idx < d.jumlahBag && s === "PENDING");
+                    let hasPending = d.statusBags && d.bagSlots.some(n => d.statusBags[n - 1] === "PENDING");
 
                     if (currentUser.role === 'tally_gudang' && hasPending) {
-                        btnSemua = `<br><button class="btn btn-primary btn-xs mt-1 no-print w-100 shadow-sm fw-bold" onclick="verifikasiSemuaBag(${d.colIndex}, ${d.jumlahBag}, 'OK VERIFIED')">✓ Lolos Semua</button>`;
+                        // Batch yang pernah dipindah: verifikasi hanya bag di kolom ini.
+                        // Batch biasa: tetap pakai verify-all seperti semula.
+                        const aksiSemua = d.pernahDipindah
+                            ? `verifikasiSemuaKolom(${d.colIndex}, ${JSON.stringify(d.bagSlots)}, 'OK VERIFIED')`
+                            : `verifikasiSemuaBag(${d.colIndex}, ${d.jumlahBag}, 'OK VERIFIED')`;
+                        btnSemua = `<br><button class="btn btn-primary btn-xs mt-1 no-print w-100 shadow-sm fw-bold" onclick="${aksiSemua}">✓ Lolos Semua</button>`;
                     }
                     tableContent += `<td>${d.jumlahBag} Bag ${btnSemua}</td>`;
                 });
@@ -1198,7 +1274,7 @@ selectedReservationProdukCode = reservationData ? reservationData.produk_code : 
                 for (let i = 0; i < 10; i++) {
                     tableContent += `<tr><td class="text-start fw-bold text-secondary">Bag ${i + 1}</td>`;
                     targetData.forEach(d => {
-                        if (i < d.jumlahBag) {
+                        if (d.bagSlots.includes(i + 1)) {
                             let currentStatus = d.statusBags[i];
                             let cellContent = `${d.kgBags[i].toFixed(1)} Kg`;
 
@@ -1241,9 +1317,13 @@ selectedReservationProdukCode = reservationData ? reservationData.produk_code : 
                 tableContent += `<tr style="background-color: var(--accent-soft);"><td class="text-start fw-bold" style="color: var(--accent-dark);">Kode Cell</td>`;
                 targetData.forEach(d => {
                     let info = d.kodeCell ? `<span class="cell-chip">${d.kodeCell}</span>` : '-';
-if (d.maxBagAllowed) {
-    info += `<br><span class="no-print" style="font-size:5.2pt; color:var(--muted);">(reservasi maks ${d.maxBagAllowed} bag)</span>`;
-}
+                    if (d.diSimpanan) {
+                        info += `<br><span style="font-size:5.5pt; color:var(--muted);">📦 cell simpanan</span>`;
+                    } else if (d.kembaliDariSimpanan) {
+                        info += `<br><span style="font-size:5.5pt; color:var(--muted);">↩ kembali dari simpanan${d.asalSimpanan ? ' (asal ' + d.asalSimpanan + ')' : ''}</span>`;
+                    } else if (d.maxBagAllowed && !d.pernahDipindah) {
+                        info += `<br><span class="no-print" style="font-size:5.2pt; color:var(--muted);">(reservasi maks ${d.maxBagAllowed} bag)</span>`;
+                    }
                     tableContent += `<td>${info}</td>`;
                 });
                 tableContent += `</tr>`;
@@ -1300,7 +1380,9 @@ if (d.maxBagAllowed) {
                 tableContent += `<tr class="table-light no-print"><td class="text-start fw-bold text-secondary">Aksi</td>`;
                 targetData.forEach(d => {
                     let content = '-';
-                    if (currentUser.role === 'tally_produksi') {
+                    if (['tally_produksi', 'supervisor'].includes(currentUser.role) && d.pernahDipindah) {
+                        content = `<span class="text-muted d-block" style="font-size:6pt;">🔒 Terkunci (bag sudah dipindah)</span>`;
+                    } else if (currentUser.role === 'tally_produksi') {
                         if (!d.isLockedByGudang) {
                             content = `<button class="btn btn-outline-warning btn-xs no-print fw-bold" onclick="sethatToEditMode(${d.colIndex})">Edit</button>`;
                         } else {
