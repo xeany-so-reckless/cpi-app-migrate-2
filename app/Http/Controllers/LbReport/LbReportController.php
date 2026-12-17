@@ -255,7 +255,38 @@ class LbReportController extends Controller
             ];
         }
 
-        return response()->json($aoa);
+                return response()->json($aoa);
+    }
+
+    /**
+     * Data inputan hanging pada 1 tanggal penerimaan, urut per PO lalu rit.
+     * Dipakai untuk tombol "Excel Hanging" di dashboard.
+     */
+    public function rawHanging(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'tanggal' => ['required', 'date'],
+        ]);
+
+        $rows = LbHanging::where('tanggal_penerimaan', $data['tanggal'])
+            ->get()
+            ->sortBy(fn (LbHanging $h) => $h->no_po.'|'.$h->no_rit, SORT_NATURAL)
+            ->values()
+            ->map(fn (LbHanging $h) => [
+                'noPo'          => $h->no_po ?: '-',
+                'noRit'         => $h->no_rit,
+                'jamBongkar'    => $h->jam_bongkar ?: '-',
+                'jamSelesai'    => $h->jam_selesai ?: '-',
+                'totalSJ'       => (int) $h->total_sj,
+                'totalDiterima' => (int) $h->total_diterima,
+                'totalKosong'   => (int) $h->total_kosong,
+                'status'        => $h->status ?: '-',
+                'namaTally'     => $h->nama_tally ?: '-',
+                'namaForeman'   => $h->nama_foreman ?: '-',
+                'grid'          => $h->grid_json ?? [],
+            ]);
+
+        return response()->json($rows);
     }
 
     /**

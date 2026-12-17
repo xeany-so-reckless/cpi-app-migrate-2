@@ -61,8 +61,11 @@
         <button onclick="loadRekapData()" class="bg-gray-100 hover:bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm font-bold transition">
           <i class="fas fa-sync-alt mr-1"></i> Refresh
         </button>
-        <button onclick="downloadExcelHarian()" class="bg-emerald-500 hover:bg-emerald-600 text-white px-4 py-2 rounded-lg text-sm font-bold transition">
+                <button onclick="downloadExcelHarian()" class="bg-emerald-500 hover:bg-emerald-600 text-white px-4 py-2 rounded-lg text-sm font-bold transition">
           <i class="fas fa-file-excel mr-1"></i> Excel
+        </button>
+        <button onclick="downloadExcelHanging()" class="bg-orange-500 hover:bg-orange-600 text-white px-4 py-2 rounded-lg text-sm font-bold transition">
+          <i class="fas fa-file-excel mr-1"></i> Excel Hanging
         </button>
       </div>
     </div>
@@ -539,6 +542,66 @@
         XLSX.writeFile(wb, "Data_Penerimaan_" + tgl + ".xlsx");
       } catch (err) {
         alert("Gagal mengunduh Excel: " + err.message);
+      }
+    }
+      async function downloadExcelHanging() {
+      const tgl = document.getElementById('filterTanggal').value;
+      if (!tgl) return alert("Pilih tanggal dulu!");
+
+      try {
+        const response = await fetch(`{{ route('lbreport.raw-hanging') }}?tanggal=${tgl}`, { headers: { 'Accept': 'application/json' } });
+        if (!response.ok) throw new Error("Server error " + response.status);
+
+        const data = await response.json();
+        if (data.length === 0) return alert("Tidak ada data hanging di tanggal " + tgl);
+
+        const wb = XLSX.utils.book_new();
+
+        // Sheet 1: Rekap semua rit
+        const rekap = [['Tanggal', 'No PO', 'No Rit', 'Jam Bongkar', 'Jam Selesai', 'Total SJ', 'Diterima', 'Kosong', 'Status', 'Tally', 'Foreman']];
+        data.forEach(h => rekap.push([tgl, h.noPo, h.noRit, h.jamBongkar, h.jamSelesai, h.totalSJ, h.totalDiterima, h.totalKosong, h.status, h.namaTally, h.namaForeman]));
+
+        const wsRekap = XLSX.utils.aoa_to_sheet(rekap);
+        wsRekap['!cols'] = [12, 16, 10, 13, 13, 10, 10, 10, 11, 22, 22].map(w => ({ wch: w }));
+        XLSX.utils.book_append_sheet(wb, wsRekap, "Rekap");
+
+        // Sheet berikutnya: grid per PO + rit
+        data.forEach(h => {
+          const aoa = [
+            ['Tanggal', tgl],
+            ['No PO', h.noPo],
+            ['No Rit', h.noRit],
+            [],
+            ['Blok', 'Range', 'A Ayam', 'A Kosong', 'B Ayam', 'B Kosong', 'C Ayam', 'C Kosong', 'D Ayam', 'D Kosong'],
+          ];
+          const total = ['TOTAL', '', 0, 0, 0, 0, 0, 0, 0, 0];
+
+          for (let i = 1; i <= 19; i++) {
+            const baris = ['B-' + i, `${(i - 1) * 50}-${i * 50}`];
+            for (let col = 1; col <= 4; col++) {
+              const ayam = parseInt(h.grid[`a${col}_${i}`]) || 0;
+              const kosong = ayam > 0 ? 50 - ayam : 0;
+              baris.push(ayam, kosong);
+              total[col * 2] += ayam;
+              total[col * 2 + 1] += kosong;
+            }
+            aoa.push(baris);
+          }
+          aoa.push(total);
+
+          // Nama sheet maks 31 karakter, tanpa \ / ? * [ ] :
+          const dasar = `${h.noPo}_${h.noRit}`.replace(/[\\\/?*\[\]:]/g, '-').slice(0, 28);
+          let nama = dasar;
+          for (let n = 2; wb.SheetNames.includes(nama); n++) nama = `${dasar}_${n}`;
+
+          const ws = XLSX.utils.aoa_to_sheet(aoa);
+          ws['!cols'] = Array(10).fill({ wch: 11 });
+          XLSX.utils.book_append_sheet(wb, ws, nama);
+        });
+
+        XLSX.writeFile(wb, "Data_Hanging_" + tgl + ".xlsx");
+      } catch (err) {
+        alert("Gagal mengunduh Excel Hanging: " + err.message);
       }
     }
   </script>
