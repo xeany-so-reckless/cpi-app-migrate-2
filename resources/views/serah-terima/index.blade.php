@@ -1316,7 +1316,7 @@ selectedReservationProdukCode = reservationData ? reservationData.produk_code : 
 
                 tableContent += `<tr class="table-light text-start fw-bold"><td class="text-dark">Tgl/Jam</td>` + targetData.map(d => {
                     const label = d.diSimpanan ? 'masuk simpanan' : (d.kembaliDariSimpanan ? 'dipindah kembali' : '');
-                    const ket = label ? `<br><span style="font-size:5.5pt; color:var(--muted);">(${label})</span>` : '';
+                    const ket = label ? `<span class="no-print"><br><span style="font-size:5.5pt; color:var(--muted);">(${label})</span></span>` : '';
                     return `<td style="font-size: 6.5pt; font-weight: normal;">${d.timestamp}${ket}</td>`;
                 }).join('') + `</tr>`;
                 tableContent += `<tr><td class="text-start fw-bold">No. Trolly</td>` + targetData.map(d => `<td>${d.noTrolly}</td>`).join('') + `</tr>`;
@@ -1386,9 +1386,9 @@ selectedReservationProdukCode = reservationData ? reservationData.produk_code : 
                 targetData.forEach(d => {
                     let info = d.kodeCell ? `<span class="cell-chip">${d.kodeCell}</span>` : '-';
                     if (d.diSimpanan) {
-                        info += `<br><span style="font-size:5.5pt; color:var(--muted);">📦 cell simpanan</span>`;
+                        info += `<span class="no-print"><br><span style="font-size:5.5pt; color:var(--muted);">📦 cell simpanan</span></span>`;
                     } else if (d.kembaliDariSimpanan) {
-                        info += `<br><span style="font-size:5.5pt; color:var(--muted);">↩ kembali dari simpanan${d.asalSimpanan ? ' (asal ' + d.asalSimpanan + ')' : ''}</span>`;
+                        info += `<span class="no-print"><br><span style="font-size:5.5pt; color:var(--muted);">↩ kembali dari simpanan${d.asalSimpanan ? ' (asal ' + d.asalSimpanan + ')' : ''}</span></span>`;
                     } else if (d.maxBagAllowed && !d.pernahDipindah) {
                         info += `<br><span class="no-print" style="font-size:5.2pt; color:var(--muted);">(reservasi maks ${d.maxBagAllowed} bag)</span>`;
                     }
