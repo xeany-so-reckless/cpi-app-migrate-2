@@ -628,21 +628,6 @@ class StockController extends Controller
                 }
             }
 
-                    // Tanggal pilihan tidak boleh lebih awal dari tanggal bag masuk simpanan.
-            if ($backdate) {
-                foreach ($rows as $row) {
-                    $terakhir = StockTransferBag::where('batch_id', $row['batch_id'])
-                        ->where('nomor_bag', $row['nomor_bag'])
-                        ->orderByDesc('id')
-                        ->first();
-
-                    if ($terakhir && \Carbon\Carbon::parse($terakhir->transferred_at)->toDateString() > $tanggalPindah) {
-                        $tglMasuk = \Carbon\Carbon::parse($terakhir->transferred_at)->format('d/m/Y');
-                        abort(422, "Tanggal pemindahan tidak boleh lebih awal dari tanggal bag masuk cell simpanan ({$tglMasuk}).");
-                    }
-                }
-            }
-
             $jumlahBag = count($rows);
             $totalKg = round($totalKg, 2);
 
