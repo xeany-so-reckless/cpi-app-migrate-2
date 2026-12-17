@@ -587,7 +587,6 @@ public function cancelCellReservation(Request $request, CellReservation $reserva
 
         $this->applyBagSlots($batch, $data['jumlah_bag'], $data['kg_bags']);
 
-        $batch->status_approval = 'BELUM APPROVED';
         $batch->save();
 
         // Kalau produk diganti lewat koreksi ini, kunci Cell ikut produk
