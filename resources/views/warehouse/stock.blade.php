@@ -386,6 +386,7 @@
     @php
         $currentUser = auth()->guard('tally')->user();
         $canTransfer = $currentUser && $currentUser->hasAnyRole(['admin_gudang', 'supervisor_gudang']);
+        $canBackdate = $currentUser && $currentUser->hasRole('supervisor_gudang');
         $isManager = $currentUser && $currentUser->hasAnyRole(['manager']);
     @endphp
 
@@ -486,6 +487,7 @@
     <script>
         const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
         const canTransfer = @json($canTransfer);
+        const canBackdate = @json($canBackdate);
         const isManager = @json($isManager);
 
         let allStockData = [];
@@ -1315,6 +1317,16 @@
                             ? 'Bag hanya bisa dipindah ke cell yang terkunci produk yang sama, dan tidak ada fitur batalkan.'
                             : 'Bag di cell simpanan tidak bisa di-Outbound sebelum dipindah ke cell biasa.'}
                     </div>
+                    ${dariSimpanan && canBackdate ? `
+                        <div style="text-align:left; margin-top:12px; font-size:13px;">
+                            <label for="tanggalPindah" style="font-weight:600;">Tanggal pemindahan (opsional)</label>
+                            <input type="date" id="tanggalPindah" max="${new Date().toLocaleDateString('en-CA')}"
+                                   style="display:block; margin-top:4px; padding:6px 8px; border:1px solid #d5dde5; border-radius:6px;">
+                            <div style="font-size:11px; color:#64798c; margin-top:3px;">
+                                Kosongkan untuk memakai hari ini. Isi jika pemindahan sebenarnya terjadi di tanggal lain.
+                            </div>
+                        </div>
+                    ` : ''}
                 `,
                 showCancelButton: true,
                 reverseButtons: true,
@@ -1328,16 +1340,19 @@
                         Swal.showValidationMessage('Pilih salah satu cell tujuan.');
                         return false;
                     }
-                    return Number(picked.value);
+                    return {
+                        toCellId: Number(picked.value),
+                        tanggal: Swal.getPopup().querySelector('#tanggalPindah')?.value || null,
+                    };
                 },
             });
 
             if (!hasil.isConfirmed) return;
 
-            await submitTransfer(cellId, hasil.value, summary);
+            await submitTransfer(cellId, hasil.value.toCellId, summary, hasil.value.tanggal);
         }
 
-        async function submitTransfer(fromCellId, toCellId, summary) {
+        async function submitTransfer(fromCellId, toCellId, summary, tanggalPindah = null) {
             if (isTransferring) return;
             isTransferring = true;
 
@@ -1360,6 +1375,7 @@
                         from_cell_id: fromCellId,
                         to_cell_id: toCellId,
                         bags: summary.bags,
+                        tanggal_pindah: tanggalPindah,
                     }),
                 });
 

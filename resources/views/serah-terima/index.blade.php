@@ -506,6 +506,10 @@
             role: @json($activeRole),
         };
 
+        // Koreksi Kg untuk batch yang sudah dipindah: hanya kode karyawan ini.
+        // Harus sama dengan KODE_KOREKSI_KG di SerahTerimaController (server tetap yang memutuskan).
+        const canKoreksiKg = @json(in_array($currentUser->employee_code, ['SPV01'], true));
+
         // Master produk dari database (menggantikan MASTER_ITEM_LOCAL hardcode)
         const MASTER_ITEM_LOCAL = @json($products->mapWithKeys(fn ($p) => [$p['code'] => $p['name']]));
 
@@ -956,6 +960,70 @@ selectedReservationProdukCode = reservationData ? reservationData.produk_code : 
             }
         }
 
+        // Koreksi Kg (khusus SPV01) untuk batch yang sudah pernah dipindah.
+        // Hanya kg yang bisa diubah; approval tidak direset. Bag yang sudah
+        // keluar lewat Outbound akan ditolak oleh server.
+        async function koreksiKg(colIndex, slots) {
+            const d = globalDataList.find(x => x.colIndex === colIndex && JSON.stringify(x.bagSlots) === JSON.stringify(slots));
+            if (!d) return;
+
+            const baris = slots.map(n => `
+                <div style="display:flex; align-items:center; gap:10px; margin-bottom:8px;">
+                    <label for="kg_bag_${n}" style="width:70px; text-align:left; font-weight:600; margin:0;">Bag ${n}</label>
+                    <input type="number" step="0.01" min="0" id="kg_bag_${n}" data-nomor="${n}" data-lama="${d.kgBags[n - 1]}"
+                           value="${d.kgBags[n - 1]}" class="swal2-input" style="margin:0; width:140px;">
+                    <span style="font-size:12px; color:#64798c;">kg</span>
+                </div>`).join('');
+
+            const hasil = await Swal.fire({
+                title: 'Koreksi Kg',
+                html: `
+                    <div style="text-align:left; font-size:13px; margin-bottom:12px;">
+                        Batch <b>${d.id}</b> &mdash; hanya kg yang berubah, approval tetap.
+                        Bag yang sudah keluar lewat Outbound tidak bisa dikoreksi.
+                    </div>
+                    ${baris}`,
+                showCancelButton: true,
+                reverseButtons: true,
+                confirmButtonText: 'Simpan',
+                cancelButtonText: 'Batal',
+                preConfirm: () => {
+                    const ubah = [];
+                    for (const inp of Swal.getPopup().querySelectorAll('input[data-nomor]')) {
+                        const baru = parseFloat(inp.value);
+                        if (inp.value === '' || isNaN(baru) || baru < 0) {
+                            Swal.showValidationMessage(`Kg Bag ${inp.dataset.nomor} tidak valid.`);
+                            return false;
+                        }
+                        if (Math.abs(baru - parseFloat(inp.dataset.lama)) > 0.0001) {
+                            ubah.push({ nomor_bag: Number(inp.dataset.nomor), kg: baru });
+                        }
+                    }
+                    if (ubah.length === 0) {
+                        Swal.showValidationMessage('Tidak ada kg yang diubah.');
+                        return false;
+                    }
+                    return ubah;
+                },
+            });
+
+            if (!hasil.isConfirmed) return;
+
+            document.body.style.cursor = 'wait';
+            try {
+                const res = await apiFetch(`/serah-terima/batches/${colIndex}/koreksi-kg`, {
+                    method: 'POST',
+                    body: JSON.stringify({ bags: hasil.value }),
+                });
+                await Swal.fire({ title: 'Berhasil!', text: res.message, icon: 'success' });
+                refreshData();
+            } catch (err) {
+                await Swal.fire({ title: 'Gagal', text: err.message, icon: 'error' });
+            } finally {
+                document.body.style.cursor = 'default';
+            }
+        }
+
         // Untuk kolom hasil pemindahan sebagian: verifikasi HANYA bag yang
         // ada di kolom ini (bag lain milik batch yang sama tidak disentuh).
         async function verifikasiSemuaKolom(colIndex, slots, statusBaru) {
@@ -1394,6 +1462,10 @@ selectedReservationProdukCode = reservationData ? reservationData.produk_code : 
                                 <button class="btn btn-outline-warning btn-xs no-print fw-bold" onclick="sethatToEditMode(${d.colIndex})">✏️ Edit</button>
                                 <button class="btn btn-outline-danger btn-xs no-print fw-bold" onclick="hapusTrolly(${d.colIndex})">🗑️ Hapus</button>
                             </div>`;
+                    }
+                    if (canKoreksiKg && d.pernahDipindah) {
+                        const tombolKg = `<button class="btn btn-outline-primary btn-xs no-print fw-bold w-100 mt-1" onclick="koreksiKg(${d.colIndex}, ${JSON.stringify(d.bagSlots)})">✏️ Koreksi Kg</button>`;
+                        content = content === '-' ? tombolKg : content + tombolKg;
                     }
                     tableContent += `<td>${content}</td>`;
                 });

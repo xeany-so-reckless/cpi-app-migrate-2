@@ -5,8 +5,10 @@ namespace App\Http\Controllers\SerahTerima;
 use App\Http\Controllers\Controller;
 use App\Models\Cell;
 use App\Models\CellReservation;
+use App\Models\OutboundShipmentCellBag;
 use App\Models\Product;
 use App\Models\SerahTerimaBatch;
+use App\Models\StockTransferBag;
 use App\Support\ActivityLogger;
 use App\Support\BagLokasiEfektif;
 use Carbon\Carbon;
@@ -833,6 +835,111 @@ public function cancelCellReservation(Request $request, CellReservation $reserva
 
             abort(403, 'Anda tidak memiliki akses untuk aksi ini.');
         }
+    }
+
+    /**
+     * Kode karyawan yang boleh memakai Koreksi Kg pada batch yang bag-nya
+     * sudah pernah dipindah (batch ini bergembok untuk Edit/Hapus).
+     * Tambah kode lain di sini kalau nanti ada orang kedua.
+     */
+    private const KODE_KOREKSI_KG = ['SPV01'];
+
+    /**
+     * BARU - Koreksi KG per bag pada batch yang sudah pernah dipindah.
+     *
+     * - Hanya kode karyawan di KODE_KOREKSI_KG.
+     * - Hanya kg yang berubah. Kode produksi, tanggal, cell, produk, status
+     *   bag, dan approval TIDAK disentuh (approval tidak direset).
+     * - Bag yang sudah keluar lewat Outbound ditolak.
+     * - Kg juga diperbarui di SEMUA baris riwayat pindah bag itu
+     *   (stock_transfer_bags.kg), karena stok kg per cell dihitung dari
+     *   kg batch dikurangi/ditambah kg di riwayat pindah. Tanpa ini, stok
+     *   kg per cell jadi selisih.
+     */
+    public function koreksiKg(Request $request, SerahTerimaBatch $batch): JsonResponse
+    {
+        $user = $request->user('tally');
+
+        if (! in_array($user->employee_code, self::KODE_KOREKSI_KG, true)) {
+            $this->catatLog(
+                'update',
+                "DITOLAK: {$user->employee_code} ({$user->name}) mencoba koreksi kg {$batch->kode_produksi} tapi tidak diizinkan",
+                $user
+            );
+
+            abort(403, 'Anda tidak memiliki akses untuk aksi ini.');
+        }
+
+        $data = $request->validate([
+            'bags'             => ['required', 'array', 'min:1', 'max:10'],
+            'bags.*.nomor_bag' => ['required', 'integer', 'between:1,10', 'distinct'],
+            'bags.*.kg'        => ['required', 'numeric', 'min:0', 'max:99999'],
+        ]);
+
+        $hasil = DB::transaction(function () use ($batch, $data) {
+            $b = SerahTerimaBatch::whereKey($batch->id)->lockForUpdate()->firstOrFail();
+
+            $input = collect($data['bags'])->keyBy(fn ($x) => (int) $x['nomor_bag']);
+
+            foreach ($input->keys() as $nomor) {
+                if ($nomor > (int) $b->jumlah_bag) {
+                    abort(422, "Bag #{$nomor} tidak ada pada batch ini (jumlah bag {$b->jumlah_bag}).");
+                }
+            }
+
+            $sudahKeluar = OutboundShipmentCellBag::where('batch_id', $b->id)
+                ->whereNotNull('nomor_bag')
+                ->whereIn('nomor_bag', $input->keys()->all())
+                ->pluck('nomor_bag')
+                ->unique()
+                ->sort()
+                ->values()
+                ->all();
+
+            if ($sudahKeluar) {
+                $daftar = '#'.implode(', #', $sudahKeluar);
+                abort(422, "Bag {$daftar} sudah keluar lewat Outbound, kg-nya tidak bisa dikoreksi.");
+            }
+
+            $ubah = [];
+
+            foreach ($input as $nomor => $row) {
+                $lama = (float) $b->{"kg_bag_{$nomor}"};
+                $baru = round((float) $row['kg'], 2);
+
+                if (abs($lama - $baru) < 0.0001) {
+                    continue;
+                }
+
+                $b->{"kg_bag_{$nomor}"} = $baru;
+
+                StockTransferBag::where('batch_id', $b->id)
+                    ->where('nomor_bag', $nomor)
+                    ->update(['kg' => $baru]);
+
+                $ubah[] = "Bag #{$nomor} {$this->fmtKg($lama)} → {$this->fmtKg($baru)} kg";
+            }
+
+            if (! $ubah) {
+                abort(422, 'Tidak ada perubahan kg.');
+            }
+
+            // Approval, status bag, kode produksi, tanggal, dan cell sengaja tidak diubah.
+            $b->save();
+
+            return ['kode' => $b->kode_produksi, 'ubah' => $ubah];
+        });
+
+        $this->catatLog(
+            'update',
+            "{$user->employee_code} ({$user->name}) koreksi kg {$hasil['kode']} (approval tidak diubah): ".implode('; ', $hasil['ubah']),
+            $user
+        );
+
+        return response()->json([
+            'success' => true,
+            'message' => count($hasil['ubah']).' bag berhasil dikoreksi kg-nya.',
+        ]);
     }
 
     /** 25.0 -> "25", 26.50 -> "26.5" */

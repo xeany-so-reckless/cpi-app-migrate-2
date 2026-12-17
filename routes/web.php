@@ -167,6 +167,7 @@ Route::prefix('serah-terima')->name('serahterima.')->group(function () {
         Route::post('/batches', [SerahTerimaController::class, 'store'])->name('batches.store');
         Route::put('/batches/{batch}', [SerahTerimaController::class, 'update'])->name('batches.update');
         Route::post('/batches/{batch}/bag/verify-all', [SerahTerimaController::class, 'verifyAllBags'])->name('batches.bag.verify-all');
+        Route::post('/batches/{batch}/koreksi-kg', [SerahTerimaController::class, 'koreksiKg'])->name('batches.koreksi-kg');
         Route::post('/batches/{batch}/bag/{bagIndex}', [SerahTerimaController::class, 'updateBagStatus'])->name('batches.bag.update');
 
         // --- DIHAPUS: route finalize (kode_cell manual) sudah tidak dipakai,

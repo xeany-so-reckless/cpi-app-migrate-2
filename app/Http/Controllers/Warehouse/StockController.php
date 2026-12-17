@@ -506,7 +506,17 @@ class StockController extends Controller
             'bags'               => ['required', 'array', 'min:1', 'max:200'],
             'bags.*.batch_id'    => ['required', 'integer'],
             'bags.*.nomor_bag'   => ['required', 'integer', 'between:1,10'],
+            'tanggal_pindah'     => ['nullable', 'date_format:Y-m-d', 'before_or_equal:today'],
         ]);
+
+        // Tanggal pemindahan manual (backdate) - hanya Supervisor Gudang,
+        // dan hanya untuk pemindahan DARI cell simpanan (dicek di transaksi).
+        $tanggalPindah = $data['tanggal_pindah'] ?? null;
+        $backdate = $tanggalPindah && $tanggalPindah !== now()->toDateString();
+
+        if ($backdate && ! $user->hasRole('supervisor_gudang')) {
+            return response()->json(['message' => 'Hanya Supervisor Gudang yang boleh memilih tanggal pemindahan.'], 403);
+        }
 
         if ((int) $data['from_cell_id'] === (int) $data['to_cell_id']) {
             return response()->json(['message' => 'Cell asal dan cell tujuan tidak boleh sama.'], 422);
@@ -517,7 +527,7 @@ class StockController extends Controller
             ->unique(fn ($b) => $b['batch_id'].'-'.$b['nomor_bag'])
             ->values();
 
-        $hasil = DB::transaction(function () use ($data, $bagInputs, $user) {
+        $hasil = DB::transaction(function () use ($data, $bagInputs, $user, $tanggalPindah, $backdate) {
             // Lock kedua cell, urut by id supaya tidak deadlock. Ini harus
             // jadi query pertama di dalam transaksi supaya pembacaan
             // berikutnya melihat data terbaru dari transaksi lain.
@@ -548,6 +558,15 @@ class StockController extends Controller
             if ($dariSimpanan && $keSimpanan) {
                 abort(422, 'Pemindahan antar cell simpanan tidak diperbolehkan.');
             }
+
+            if ($backdate && ! $dariSimpanan) {
+                abort(422, 'Tanggal pemindahan hanya bisa dipilih untuk pemindahan dari cell simpanan.');
+            }
+
+            // Waktu yang dicatat: sekarang, atau tanggal pilihan dengan jam saat ini.
+            $waktuPindah = $backdate
+                ? \Carbon\Carbon::parse($tanggalPindah)->setTimeFrom(now())
+                : now();
 
             // Bag yang SAAT INI benar-benar ada di cell asal.
             $fisik = collect($from->daftarBagFisik(true))
@@ -609,6 +628,21 @@ class StockController extends Controller
                 }
             }
 
+                    // Tanggal pilihan tidak boleh lebih awal dari tanggal bag masuk simpanan.
+            if ($backdate) {
+                foreach ($rows as $row) {
+                    $terakhir = StockTransferBag::where('batch_id', $row['batch_id'])
+                        ->where('nomor_bag', $row['nomor_bag'])
+                        ->orderByDesc('id')
+                        ->first();
+
+                    if ($terakhir && \Carbon\Carbon::parse($terakhir->transferred_at)->toDateString() > $tanggalPindah) {
+                        $tglMasuk = \Carbon\Carbon::parse($terakhir->transferred_at)->format('d/m/Y');
+                        abort(422, "Tanggal pemindahan tidak boleh lebih awal dari tanggal bag masuk cell simpanan ({$tglMasuk}).");
+                    }
+                }
+            }
+
             $jumlahBag = count($rows);
             $totalKg = round($totalKg, 2);
 
@@ -629,7 +663,7 @@ class StockController extends Controller
                     'to_cell_id'     => $to->id,
                     'kg'             => $row['kg'],
                     'user_id'        => $user->id,
-                    'transferred_at' => now(),
+                    'transferred_at' => $waktuPindah,
                 ]);
             }
 
@@ -650,8 +684,12 @@ class StockController extends Controller
         $deskripsiArah = match ($hasil['arah']) {
             'dari_simpanan' => "Cell simpanan {$hasil['from']} -> Cell {$hasil['to']}",
             'ke_simpanan'   => "Cell {$hasil['from']} -> Cell simpanan {$hasil['to']}",
-            default         => "Cell {$hasil['from']} -> Cell {$hasil['to']} (transfer antar cell biasa)",
+             default         => "Cell {$hasil['from']} -> Cell {$hasil['to']} (transfer antar cell biasa)",
         };
+
+        if ($backdate) {
+            $deskripsiArah .= ' [tanggal pemindahan dicatat '.\Carbon\Carbon::parse($tanggalPindah)->format('d/m/Y').', dieksekusi sebenarnya '.now()->format('d/m/Y H:i').']';
+        }
 
         ActivityLogger::log(
             'warehouse_stock',
