@@ -453,6 +453,12 @@
         </button>
         <input type="file" id="excelUploadInput" accept=".xlsx,.xls" style="display:none;" onchange="handleExcelUpload(this)">
 
+        @if(! $isManager)
+        <button class="btn-upload" onclick="downloadExcel()">
+            <span class="material-symbols-outlined" style="font-size:16px; vertical-align:middle;">download</span> Download Excel
+        </button>
+        @endif
+
         @if($canTransfer && ! $isManager)
         <button class="btn-transfer" onclick="document.getElementById('saldoAwalInput').click()">
             <span class="material-symbols-outlined" style="font-size:16px; vertical-align:middle;">inventory_2</span> Upload Cell Simpanan
@@ -1401,6 +1407,16 @@
             } finally {
                 isTransferring = false;
             }
+        }
+
+        // Download Excel mengikuti filter aktif. Filter warna ikut dikirim
+        // ke server (beda dengan loadStockData yang memfilternya di klien).
+        function downloadExcel() {
+            const params = new URLSearchParams(buildQueryParams());
+            const warna = document.getElementById('filterWarna').value;
+            if (warna) params.set('warna', warna);
+
+            window.location.href = `{{ route('warehouse.stock.export') }}?${params.toString()}`;
         }
 
         function resetFilters() {

@@ -60,6 +60,9 @@ Route::prefix('warehouse/stock')->name('warehouse.stock.')->group(function () {
         Route::get('/data', [StockController::class, 'data'])->name('data');
         Route::get('/filter-options', [StockController::class, 'filterOptions'])->name('filter-options');
 
+        // Download Excel stock warehouse (manager ditolak 403 di controller)
+        Route::get('/export', [StockController::class, 'export'])->name('export');
+
                 // Baru: upload Excel penyesuaian stock cell
         Route::post('/upload', [StockController::class, 'uploadExcel'])->name('upload');
 

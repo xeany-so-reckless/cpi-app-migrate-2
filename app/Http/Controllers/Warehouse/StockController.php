@@ -14,7 +14,10 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
 class StockController extends Controller
 {
@@ -319,6 +322,100 @@ class StockController extends Controller
     }
 
     /**
+     * Download Excel stock warehouse (ringkasan per cell), mengikuti filter
+     * aktif di halaman (search, cold_storage, lantai, kategori, warna).
+     * Angka diambil dari data() supaya sama persis dengan tampilan layar.
+     * Manager tidak boleh download (dicek di server, bukan cuma tombol disembunyikan).
+     */
+    public function export(Request $request)
+    {
+        $user = $request->user('tally');
+
+        if ($this->sembunyikanSimpanan($request) || ! $user->hasAnyRole(['admin_gudang', 'supervisor_gudang'])) {
+            abort(403, 'Anda tidak memiliki akses untuk aksi ini.');
+        }
+
+        $rows = $this->data($request)->getData(true);
+
+        // Filter warna sama dengan di frontend: lolos kalau bag warna terpilih > 0.
+        $warna = $request->query('warna');
+        if ($warna && array_key_exists($warna, self::KUARTAL_WARNA)) {
+            $rows = array_values(array_filter(
+                $rows,
+                fn ($d) => (int) ($d['breakdownWarna'][$warna]['bag'] ?? 0) > 0
+            ));
+        }
+
+        $spreadsheet = new Spreadsheet();
+        $sheet = $spreadsheet->getActiveSheet();
+        $sheet->setTitle('Stock per Cell');
+
+        $sheet->fromArray([[
+            'Kode Cell', 'Cold Storage', 'Lantai', 'Simpanan', 'Kode Produk', 'Nama Produk',
+            'Kapasitas (Bag)', 'Terpakai (Bag)', 'Sisa (Bag)', '% Terisi (Bag)',
+            'Kapasitas (Kg)', 'Terpakai (Kg)', 'Sisa (Kg)', '% Terisi (Kg)',
+            'Merah Bag', 'Merah Kg', 'Biru Bag', 'Biru Kg',
+            'Hijau Bag', 'Hijau Kg', 'Kuning Bag', 'Kuning Kg',
+        ]], null, 'A1');
+
+        $r = 2;
+        foreach ($rows as $d) {
+            $produk = $d['produk'] ?? [];
+            $kodeProduk = implode(', ', array_column($produk, 'code'));
+            $namaProduk = implode(', ', array_column($produk, 'name'));
+            $w = $d['breakdownWarna'] ?? [];
+
+            $sheet->fromArray([[
+                $d['kodeCell'],
+                $d['coldStorage'],
+                $d['lantai'],
+                $d['isSimpanan'] ? 'Ya' : 'Tidak',
+                null, // kode produk diisi sebagai teks di bawah
+                $namaProduk,
+                $d['kapasitasMax'],
+                $d['terpakai'],
+                $d['sisa'],
+                $d['persenTerisi'],
+                $d['kapasitasMaxKg'],
+                $d['terpakaiKg'],
+                $d['sisaKg'],
+                $d['persenTerisiKg'],
+                $w['merah']['bag'] ?? 0, $w['merah']['kg'] ?? 0,
+                $w['biru']['bag'] ?? 0,  $w['biru']['kg'] ?? 0,
+                $w['hijau']['bag'] ?? 0, $w['hijau']['kg'] ?? 0,
+                $w['kuning']['bag'] ?? 0, $w['kuning']['kg'] ?? 0,
+            ]], null, "A{$r}");
+
+            // Kode cell & kode produk dipaksa teks supaya angka 0 di depan tidak hilang.
+            $sheet->setCellValueExplicit("A{$r}", (string) $d['kodeCell'], DataType::TYPE_STRING);
+            $sheet->setCellValueExplicit("E{$r}", $kodeProduk, DataType::TYPE_STRING);
+
+            $r++;
+        }
+
+        $sheet->getStyle('A1:V1')->getFont()->setBold(true);
+        $sheet->freezePane('B2');
+        foreach (range('A', 'V') as $col) {
+            $sheet->getColumnDimension($col)->setAutoSize(true);
+        }
+
+        ActivityLogger::log(
+            'warehouse_stock',
+            'update',
+            "{$user->employee_code} ({$user->name}) download Excel stock warehouse (".count($rows).' cell)',
+            $user
+        );
+
+        $namaFile = 'Stock_Warehouse_'.now()->format('Ymd_Hi').'.xlsx';
+
+        return response()->streamDownload(function () use ($spreadsheet) {
+            (new Xlsx($spreadsheet))->save('php://output');
+        }, $namaFile, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        ]);
+    }
+
+    /**
      * Daftar opsi filter (Cold Storage, Lantai, Kategori) untuk dropdown
      * di frontend - diambil dari data yang benar-benar ada, bukan hardcode.
      */
@@ -362,7 +459,7 @@ class StockController extends Controller
      * bag + 'asalCell' kalau bag itu hasil pemindahan) supaya frontend bisa
      * menampilkan checkbox per bag. 'kgBags' tetap ada untuk kompatibilitas.
      */
-        public function batches(Request $request, Cell $cell): JsonResponse
+    public function batches(Request $request, Cell $cell): JsonResponse
     {
         $sembunyi = $this->sembunyikanSimpanan($request);
 
@@ -405,7 +502,7 @@ class StockController extends Controller
      * Daftar 6 cell simpanan beserta sisa kapasitas live (bag & kg) -
      * tujuan pemindahan dari cell BIASA.
      */
-        public function tujuanSimpanan(Request $request): JsonResponse
+    public function tujuanSimpanan(Request $request): JsonResponse
     {
         abort_if($this->sembunyikanSimpanan($request), 403, 'Anda tidak memiliki akses untuk aksi ini.');
 
@@ -549,7 +646,7 @@ class StockController extends Controller
             }
 
             $dariSimpanan = $from->isSimpanan();
-             $keSimpanan = $to->isSimpanan();
+            $keSimpanan = $to->isSimpanan();
 
             if ($user->hasAnyRole(['manager']) && ($dariSimpanan || $keSimpanan)) {
                 abort(403, 'Anda tidak memiliki akses untuk aksi ini.');
@@ -631,7 +728,7 @@ class StockController extends Controller
             $jumlahBag = count($rows);
             $totalKg = round($totalKg, 2);
 
-                        // Cek kapasitas tujuan - hanya batas bag, dan hanya untuk cell biasa.
+            // Cek kapasitas tujuan - hanya batas bag, dan hanya untuk cell biasa.
             // Cell simpanan boleh melebihi kapasitas. Batas kg diabaikan.
             if (! $keSimpanan) {
                 $sisaBag = $to->sisaKapasitas();
@@ -669,7 +766,7 @@ class StockController extends Controller
         $deskripsiArah = match ($hasil['arah']) {
             'dari_simpanan' => "Cell simpanan {$hasil['from']} -> Cell {$hasil['to']}",
             'ke_simpanan'   => "Cell {$hasil['from']} -> Cell simpanan {$hasil['to']}",
-             default         => "Cell {$hasil['from']} -> Cell {$hasil['to']} (transfer antar cell biasa)",
+            default         => "Cell {$hasil['from']} -> Cell {$hasil['to']} (transfer antar cell biasa)",
         };
 
         if ($backdate) {
@@ -734,7 +831,7 @@ class StockController extends Controller
      */
     public function uploadExcel(Request $request): JsonResponse
     {
-         $request->validate([
+        $request->validate([
             'file' => ['required', 'file', 'mimes:xlsx,xls', 'max:10240'],
             'mode' => ['nullable', 'in:samakan,tambah'],
         ]);
@@ -1116,7 +1213,7 @@ class StockController extends Controller
         return $q;
     }
 
-        /**
+    /**
      * True kalau user yang login punya role manager. Dicek dari role
      * manager-nya, karena akun manager juga memegang role admin/SPV.
      */
