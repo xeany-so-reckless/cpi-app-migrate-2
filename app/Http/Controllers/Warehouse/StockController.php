@@ -399,6 +399,72 @@ class StockController extends Controller
             $sheet->getColumnDimension($col)->setAutoSize(true);
         }
 
+        // --- Sheet 2: rincian isi cell simpanan per produk (bag & kg per
+        // produk, plus breakdown warna). Dihitung dari bag yang SAAT INI ada
+        // di cell simpanan (sumber yang sama dengan daftar produk di layar),
+        // dibatasi ke cell simpanan yang lolos filter di sheet 1. ---
+        $idSimpanan = collect($rows)->where('isSimpanan', true)->pluck('id')->all();
+
+        $sheet2 = $spreadsheet->createSheet();
+        $sheet2->setTitle('Detail Simpanan');
+        $sheet2->fromArray([[
+            'Kode Cell', 'Kode Produk', 'Nama Produk', 'Jumlah Bag', 'Total Kg',
+            'Merah Bag', 'Merah Kg', 'Biru Bag', 'Biru Kg',
+            'Hijau Bag', 'Hijau Kg', 'Kuning Bag', 'Kuning Kg',
+        ]], null, 'A1');
+
+        if (count($idSimpanan) > 0) {
+            $select = [
+                'c.kode_cell as kode_cell',
+                'p.code as kode_produk',
+                'p.name as nama_produk',
+                DB::raw('COUNT(*) as total_bag'),
+                DB::raw('SUM(t.kg) as total_kg'),
+            ];
+
+            foreach (self::KUARTAL_WARNA as $namaWarna => [$awal, $akhir]) {
+                $cond = "MONTH(b.tanggal_produksi) BETWEEN {$awal} AND {$akhir}";
+                $select[] = DB::raw("SUM(CASE WHEN {$cond} THEN 1 ELSE 0 END) as bag_{$namaWarna}");
+                $select[] = DB::raw("SUM(CASE WHEN {$cond} THEN t.kg ELSE 0 END) as kg_{$namaWarna}");
+            }
+
+            $detail = $this->bagDiSimpananQuery()
+                ->whereIn('t.to_cell_id', $idSimpanan)
+                ->groupBy('c.kode_cell', 'p.id', 'p.code', 'p.name')
+                ->orderBy('c.kode_cell')
+                ->orderBy('p.code')
+                ->select($select)
+                ->get();
+
+            $r2 = 2;
+            foreach ($detail as $x) {
+                $sheet2->fromArray([[
+                    null, // kode cell & kode produk diisi sebagai teks di bawah
+                    null,
+                    $x->nama_produk,
+                    (int) $x->total_bag,
+                    round((float) $x->total_kg, 2),
+                    (int) $x->bag_merah,  round((float) $x->kg_merah, 2),
+                    (int) $x->bag_biru,   round((float) $x->kg_biru, 2),
+                    (int) $x->bag_hijau,  round((float) $x->kg_hijau, 2),
+                    (int) $x->bag_kuning, round((float) $x->kg_kuning, 2),
+                ]], null, "A{$r2}");
+
+                $sheet2->setCellValueExplicit("A{$r2}", (string) $x->kode_cell, DataType::TYPE_STRING);
+                $sheet2->setCellValueExplicit("B{$r2}", (string) $x->kode_produk, DataType::TYPE_STRING);
+
+                $r2++;
+            }
+        }
+
+        $sheet2->getStyle('A1:M1')->getFont()->setBold(true);
+        $sheet2->freezePane('A2');
+        foreach (range('A', 'M') as $col) {
+            $sheet2->getColumnDimension($col)->setAutoSize(true);
+        }
+
+        $spreadsheet->setActiveSheetIndex(0);
+
         ActivityLogger::log(
             'warehouse_stock',
             'update',
