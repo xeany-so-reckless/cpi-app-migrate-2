@@ -90,6 +90,11 @@
         .detail-cell-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 0.82rem; }
         .bag-row { display: flex; gap: 10px; padding: 5px 0; font-size: 0.78rem; color: var(--muted); border-top: 1px dashed var(--line); }
         .bag-row:first-of-type { border-top: none; }
+        /* Bag yang cocok dengan filter Kode Produk */
+        .bag-row.bag-match {
+            background: var(--amber-soft); border-left: 3px solid var(--amber);
+            padding-left: 8px; color: var(--text); font-weight: 600;
+        }
         /* Warna karung bag Stock Adjustment - selalu ada teks, bukan cuma warna */
         .warna-tag { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; font-weight: 700; color: var(--text); }
         .warna-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
@@ -228,6 +233,7 @@
                 @endforeach
             </select>
             <input type="text" id="filterSearch" placeholder="Cari No DO...">
+            <input type="text" id="filterKodeProduk" placeholder="Kode Produk...">
             <button class="btn btn-outline" onclick="resetFilters()">Reset Filter</button>
         </div>
 
@@ -350,9 +356,11 @@
         const tanggal = document.getElementById('filterTanggal').value;
         const checker = document.getElementById('filterChecker').value;
         const search = document.getElementById('filterSearch').value.trim();
+        const kodeProduk = document.getElementById('filterKodeProduk').value.trim();
         if (tanggal) params.set('tanggal', tanggal);
         if (checker) params.set('checker_user_id', checker);
         if (search) params.set('search', search);
+        if (kodeProduk) params.set('kode_produk', kodeProduk);
         return params.toString();
     }
 
@@ -408,6 +416,13 @@
 
             return mainRow + detailRow;
         }).join('');
+
+        // Isi ulang detail baris yang sedang terbuka dari cache. Tanpa ini,
+        // setiap render ulang (ganti filter, buka baris lain) membuat detail
+        // kembali ke "Memuat detail..." dan highlight tidak ikut berubah.
+        expandedRows.forEach(id => {
+            if (detailCache[id]) renderDetailInto(id, detailCache[id]);
+        });
     }
 
     async function toggleExpand(id) {
@@ -453,6 +468,9 @@
         const container = document.getElementById(`detailInner-${id}`);
         if (!container) return;
 
+                // Kode Produk yang sedang di-filter (kosong = tidak ada highlight)
+        const kodeCari = document.getElementById('filterKodeProduk').value.trim().toLowerCase();
+
         const cellsHtml = detail.cells.map(c => `
             <div class="detail-cell-block">
                 <div class="detail-cell-header">
@@ -463,7 +481,7 @@
                     <span class="mono">${c.totalBag} Bag &middot; ${c.totalKg.toLocaleString('id-ID', {maximumFractionDigits:1})} Kg</span>
                 </div>
                 ${c.bags.map(b => `
-                    <div class="bag-row">
+                    <div class="bag-row ${kodeCari && b.kodeProduk && b.kodeProduk.toLowerCase() === kodeCari ? 'bag-match' : ''}">
                         <span style="width:70px;">${b.nomorBag ? 'Bag #' + b.nomorBag : (b.keterangan || 'Stock Adj.')}</span>
                         <span style="flex:1;">${b.kodeProduksi ?? '-'}${warnaTag(b.warna)}</span>
                         <span class="mono">${Number(b.kg).toLocaleString('id-ID', {maximumFractionDigits:1})} Kg</span>
@@ -510,12 +528,14 @@
         document.getElementById('filterTanggal').value = '';
         document.getElementById('filterChecker').value = '';
         document.getElementById('filterSearch').value = '';
+        document.getElementById('filterKodeProduk').value = '';
         loadHistoryData();
     }
 
     document.getElementById('filterTanggal').addEventListener('change', loadHistoryData);
     document.getElementById('filterChecker').addEventListener('change', loadHistoryData);
     document.getElementById('filterSearch').addEventListener('input', debounce(loadHistoryData, 400));
+    document.getElementById('filterKodeProduk').addEventListener('input', debounce(loadHistoryData, 400));
 
     function debounce(fn, delay) {
         let timer;

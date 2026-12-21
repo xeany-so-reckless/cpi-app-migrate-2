@@ -58,6 +58,17 @@ class OutboundController extends Controller
             $query->where('no_do', 'like', '%'.strtoupper(trim($search)).'%');
         }
 
+        // BARU - filter Kode Produk (kode master di tabel products), cocok
+        // persis. Dicari lewat 2 jalur: bag batch (batch.produk) dan bag
+        // Stock Adjustment (kolom produk_id di bag).
+        $kodeProduk = trim((string) $request->query('kode_produk'));
+        if ($kodeProduk !== '') {
+            $query->whereHas('cells.bags', function ($q) use ($kodeProduk) {
+                $q->whereHas('batch.produk', fn ($p) => $p->where('code', $kodeProduk))
+                  ->orWhereHas('produk', fn ($p) => $p->where('code', $kodeProduk));
+            });
+        }
+
         $shipments = $query->orderByDesc('tanggal')->orderByDesc('id')->get();
 
         $result = $shipments->map(fn (OutboundShipment $s) => [
@@ -141,6 +152,11 @@ class OutboundController extends Controller
                         'namaProduk'   => $bag->batch->produk->name
                             ?? $bag->produk->name
                             ?? $namaCadangan,
+                        // BARU - kode master produk, dipakai FE untuk highlight
+                        // bag yang cocok dengan filter Kode Produk.
+                        'kodeProduk'   => $bag->batch->produk->code
+                            ?? $bag->produk->code
+                            ?? null,
                     ]),
                 ];
             }),
