@@ -1095,9 +1095,44 @@ class StockController extends Controller
             $readFloat = fn ($colLetter) => ($colLetter && isset($row[$colLetter]) && $row[$colLetter] !== '')
                 ? (float) $row[$colLetter] : 0;
 
+                // Breakdown warna yang akan disimpan di adjustment.
+            // Mode tambah  : angka Excel apa adanya (memang tambahan).
+            // Mode samakan : SELISIH terhadap breakdown sistem saat ini,
+            //                supaya konsisten dengan kolom selisih total
+            //                dan tidak dobel dengan adjustment/Inbound lama.
+            $adaCol = fn (array $cols) => collect($cols)->contains(
+                fn ($c) => $c && isset($row[$c]) && $row[$c] !== ''
+            );
+            $adaBagWarna = $adaCol([$colBagMerah, $colBagBiru, $colBagHijau, $colBagKuning]);
+            $adaKgWarna  = $adaCol([$colKgMerah, $colKgBiru, $colKgHijau, $colKgKuning]);
+
+            $warnaBaru = [
+                'bag_merah'  => $readInt($colBagMerah),
+                'bag_biru'   => $readInt($colBagBiru),
+                'bag_hijau'  => $readInt($colBagHijau),
+                'bag_kuning' => $readInt($colBagKuning),
+                'kg_merah'   => $readFloat($colKgMerah),
+                'kg_biru'    => $readFloat($colKgBiru),
+                'kg_hijau'   => $readFloat($colKgHijau),
+                'kg_kuning'  => $readFloat($colKgKuning),
+            ];
+
+            if ($mode === 'samakan' && ($adaBagWarna || $adaKgWarna)) {
+                $sistemWarna = $this->hitungBreakdownWarnaSistem($cell);
+
+                foreach (['merah', 'biru', 'hijau', 'kuning'] as $w) {
+                    if ($adaBagWarna) {
+                        $warnaBaru["bag_{$w}"] -= (int) $sistemWarna["bag_{$w}"];
+                    }
+                    if ($adaKgWarna) {
+                        $warnaBaru["kg_{$w}"] = round($warnaBaru["kg_{$w}"] - (float) $sistemWarna["kg_{$w}"], 2);
+                    }
+                }
+            }
+
             DB::transaction(function () use (
                 $cell, $produk, $terpakaiSebelum, $jumlahAktual, $selisih, $kgSebelum, $kgAktual, $selisihKg,
-                $readInt, $readFloat, $row, $file, $user,
+                $warnaBaru, $row, $file, $user,
                 $colBagMerah, $colBagBiru, $colBagHijau, $colBagKuning,
                 $colKgMerah, $colKgBiru, $colKgHijau, $colKgKuning
             ) {
@@ -1109,14 +1144,14 @@ class StockController extends Controller
                     'kg_sistem_sebelum'     => $kgSebelum,
                     'kg_aktual'             => $kgAktual,
                     'selisih_kg'            => $selisihKg,
-                    'bag_merah'             => $readInt($colBagMerah),
-                    'bag_biru'              => $readInt($colBagBiru),
-                    'bag_hijau'             => $readInt($colBagHijau),
-                    'bag_kuning'            => $readInt($colBagKuning),
-                    'kg_merah'              => $readFloat($colKgMerah),
-                    'kg_biru'               => $readFloat($colKgBiru),
-                    'kg_hijau'              => $readFloat($colKgHijau),
-                    'kg_kuning'             => $readFloat($colKgKuning),
+                    'bag_merah'             => $warnaBaru['bag_merah'],
+                    'bag_biru'              => $warnaBaru['bag_biru'],
+                    'bag_hijau'             => $warnaBaru['bag_hijau'],
+                    'bag_kuning'            => $warnaBaru['bag_kuning'],
+                    'kg_merah'              => $warnaBaru['kg_merah'],
+                    'kg_biru'               => $warnaBaru['kg_biru'],
+                    'kg_hijau'              => $warnaBaru['kg_hijau'],
+                    'kg_kuning'             => $warnaBaru['kg_kuning'],
                     'sumber'                => 'upload_excel',
                     'nama_file'             => $file->getClientOriginalName(),
                     'user_id'               => $user->id,
@@ -1212,6 +1247,86 @@ class StockController extends Controller
             $usedKg + $adjustmentKg - $cell->transferKeluarKg() + $cell->transferMasukKg(),
             2
         );
+    }
+
+        /**
+     * Breakdown warna versi sistem saat ini untuk 1 cell. Rumusnya sama
+     * dengan data(): adjustment + batch Inbound USED - transfer keluar
+     * + transfer masuk. Return: ['bag_merah' => int, 'kg_merah' => float, ...]
+     */
+    private function hitungBreakdownWarnaSistem(Cell $cell): array
+    {
+        $hasil = [];
+        foreach (array_keys(self::KUARTAL_WARNA) as $w) {
+            $hasil["bag_{$w}"] = 0;
+            $hasil["kg_{$w}"] = 0.0;
+        }
+
+        // 1. Semua adjustment lama (angka sudah berupa selisih / tambahan)
+        $selectAdj = [];
+        foreach (array_keys(self::KUARTAL_WARNA) as $w) {
+            $selectAdj[] = DB::raw("COALESCE(SUM(bag_{$w}), 0) as bag_{$w}");
+            $selectAdj[] = DB::raw("COALESCE(SUM(kg_{$w}), 0) as kg_{$w}");
+        }
+        $adj = DB::table('cell_stock_adjustments')
+            ->where('cell_id', $cell->id)
+            ->select($selectAdj)
+            ->first();
+
+        // 2. Batch asli Inbound (USED), warna dari tanggal_produksi
+        $kgExpr = 'serah_terima_batches.kg_bag_1 + serah_terima_batches.kg_bag_2 + serah_terima_batches.kg_bag_3 + '.
+            'serah_terima_batches.kg_bag_4 + serah_terima_batches.kg_bag_5 + serah_terima_batches.kg_bag_6 + '.
+            'serah_terima_batches.kg_bag_7 + serah_terima_batches.kg_bag_8 + serah_terima_batches.kg_bag_9 + '.
+            'serah_terima_batches.kg_bag_10';
+
+        $selectBatch = [];
+        foreach (self::KUARTAL_WARNA as $w => [$awal, $akhir]) {
+            $cond = "MONTH(serah_terima_batches.tanggal_produksi) BETWEEN {$awal} AND {$akhir}";
+            $selectBatch[] = DB::raw("COALESCE(SUM(CASE WHEN {$cond} THEN serah_terima_batches.jumlah_bag ELSE 0 END), 0) as bag_{$w}");
+            $selectBatch[] = DB::raw("COALESCE(SUM(CASE WHEN {$cond} THEN ({$kgExpr}) ELSE 0 END), 0) as kg_{$w}");
+        }
+        $batch = DB::table('cell_reservations')
+            ->join('serah_terima_batches', 'serah_terima_batches.id', '=', 'cell_reservations.batch_id')
+            ->where('cell_reservations.cell_id', $cell->id)
+            ->where('cell_reservations.status', 'USED')
+            ->whereNotNull('serah_terima_batches.tanggal_produksi')
+            ->select($selectBatch)
+            ->first();
+
+        // 3. Transfer keluar / masuk
+        $transfer = function (string $kolomCell) use ($cell) {
+            $select = [];
+            foreach (self::KUARTAL_WARNA as $w => [$awal, $akhir]) {
+                $cond = "MONTH(serah_terima_batches.tanggal_produksi) BETWEEN {$awal} AND {$akhir}";
+                $select[] = DB::raw("COALESCE(SUM(CASE WHEN {$cond} THEN 1 ELSE 0 END), 0) as bag_{$w}");
+                $select[] = DB::raw("COALESCE(SUM(CASE WHEN {$cond} THEN stock_transfer_bags.kg ELSE 0 END), 0) as kg_{$w}");
+            }
+
+            return DB::table('stock_transfer_bags')
+                ->join('serah_terima_batches', 'serah_terima_batches.id', '=', 'stock_transfer_bags.batch_id')
+                ->where("stock_transfer_bags.{$kolomCell}", $cell->id)
+                ->select($select)
+                ->first();
+        };
+        $keluar = $transfer('from_cell_id');
+        $masuk = $transfer('to_cell_id');
+
+        foreach (array_keys(self::KUARTAL_WARNA) as $w) {
+            $hasil["bag_{$w}"] = (int) ($adj->{"bag_{$w}"} ?? 0)
+                + (int) ($batch->{"bag_{$w}"} ?? 0)
+                - (int) ($keluar->{"bag_{$w}"} ?? 0)
+                + (int) ($masuk->{"bag_{$w}"} ?? 0);
+
+            $hasil["kg_{$w}"] = round(
+                (float) ($adj->{"kg_{$w}"} ?? 0)
+                + (float) ($batch->{"kg_{$w}"} ?? 0)
+                - (float) ($keluar->{"kg_{$w}"} ?? 0)
+                + (float) ($masuk->{"kg_{$w}"} ?? 0),
+                2
+            );
+        }
+
+        return $hasil;
     }
 
     /**
