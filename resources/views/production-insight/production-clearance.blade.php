@@ -125,6 +125,7 @@
         .ask { background: var(--cs); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
         .ask.need { outline: 2px solid var(--bad); }
         .ask b { font-size: .9rem; }
+        .ask .full { flex-basis: 100%; }
         .pk { margin-bottom: 14px; }
         .pk h4 { font-size: .86rem; margin-bottom: 6px; }
         .pk .tbl td input { min-width: 90px; }
@@ -264,8 +265,8 @@
 
     const FORM_DIRTY = ['Form Sampling Uniformity', 'Tally Sheet By Product Fresh', 'Form Checklist Kebersihan Area Dirty', 'Form Sanitasi Loker & Toilet', 'Form Checklist Kebersihan Boots'];
     const NOTE_DIRTY = { 4: '(setiap 2 minggu sekali)' };
-    const FORM_CLEAN = ['Tally Produksi Bersih', 'Form Hasil Produksi Karkas', 'Form Checklist Kebersihan Area Clean', 'Form Sanitasi Loker & Toilet', 'Form Checklist Kebersihan Boots', 'Form Checklist Peralatan Sanitasi'];
-    const NOTE_CLEAN = { 4: '(setiap 2 minggu sekali)', 5: 'Bulanan' };
+    const FORM_CLEAN = ['Form Hasil Produksi Karkas', 'Form Checklist Kebersihan Area Clean', 'Form Sanitasi Loker & Toilet', 'Form Checklist Kebersihan Boots', 'Form Checklist Peralatan Sanitasi'];
+    const NOTE_CLEAN = { 3: '(setiap 2 minggu sekali)', 4: 'Bulanan' };
     const DEFECTS = [['defect_1', '1. Patah Sayap After Plucker'], ['defect_2', '2. Defect After Mesin Leg Cutter'], ['defect_3', '3. Patah Paha Kiri'], ['defect_4', '4. Pecah Empedu']];
     const YIELDS = [['usus', 'Usus'], ['hati_jantung_ampela', 'Hati, Jantung, Ampela'], ['kepala_leher', 'Kepala, Leher'], ['ceker', 'Ceker']];
     const PACK = [['plastik', 'Plastik', 12], ['karung', 'Karung', 2], ['isolasi', 'Isolasi', 1], ['tinta', 'Tinta, Make up, Solvent', 2]];
@@ -457,22 +458,28 @@
         return `<span class="radios">${r('fresh', 'Fresh')}${r('thawing', 'Thawing')}${r('null', 'Belum dipilih')}</span>`;
     }
 
+    // Saat "Tidak ada", semua tabel kosong. Pengecualian: form lama yang sudah
+    // closing dan masih punya baris Isolasi/Tinta tetap ditampilkan apa adanya.
+    function tampilTidakAda(key) {
+        return S.form.memakaiPlastikKarung === false
+            && !(S.closing.clean && (S.form.packaging[key] || []).length);
+    }
+
     function packagingBlock() {
         const o = off('simpanClean'), F = S.form, m = F.memakaiPlastikKarung;
-        let html = `<div class="ask ${m === null ? 'need' : ''}" id="askPack"><b>Plastik dan karung dipakai saat proses?</b>
+        let html = `<div class="ask ${m === null && !S.closing.clean ? 'need' : ''}" id="askPack"><b>Apakah ada pengambilan stok dari warehouse?</b>
             <span class="radios">
-                <label><input type="radio" name="mpk" data-bind="memakaiPlastikKarung" data-val="true" ${m === true ? 'checked' : ''} ${o}>Ya</label>
-                <label><input type="radio" name="mpk" data-bind="memakaiPlastikKarung" data-val="false" ${m === false ? 'checked' : ''} ${o}>Tidak</label>
+                <label><input type="radio" name="mpk" data-bind="memakaiPlastikKarung" data-val="true" ${m === true ? 'checked' : ''} ${o}>Ada</label>
+                <label><input type="radio" name="mpk" data-bind="memakaiPlastikKarung" data-val="false" ${m === false ? 'checked' : ''} ${o}>Tidak ada</label>
             </span></div>`;
 
         PACK.forEach(([k, label]) => {
-            const wajibJawab = (k === 'plastik' || k === 'karung');
             html += `<div class="pk"><h4>${label}</h4>`;
-            if (wajibJawab && m === false) {
+            if (tampilTidakAda(k)) {
                 html += `<div class="none-box">Tidak ada</div></div>`;
                 return;
             }
-            if (wajibJawab && m === null) {
+            if (m === null && !S.closing.clean) {
                 html += `<div class="none-box">Jawab pertanyaan di atas dulu.</div></div>`;
                 return;
             }
@@ -490,6 +497,16 @@
         return html;
     }
 
+    function sisaBlock() {
+        const o = off('simpanClean'), i = S.form.isianClean, s = i.sisa_plastik;
+        const r = (v, t) => `<label><input type="radio" name="sisa" data-bind="isianClean.sisa_plastik" data-val="${v}" ${s === v ? 'checked' : ''} ${o}>${t}</label>`;
+        return `<div class="ask ${s === null && !S.closing.clean ? 'need' : ''}" id="askSisa">
+            <b>Apakah terdapat sisa plastik kemasan yang tertinggal di area proses?</b>
+            <span class="radios">${r(true, 'Ada')}${r(false, 'Tidak ada')}</span>
+            ${s === true ? `<div class="full"><textarea id="sisaKet" data-bind="isianClean.sisa_plastik_keterangan" maxlength="500" placeholder="Keterangan (wajib diisi)" ${o}>${esc(i.sisa_plastik_keterangan)}</textarea></div>` : ''}
+        </div>`;
+    }
+
     function yieldFgBox(auto) {
         const y = auto.yieldFgBp, o = off('simpanClean'), v = S.form.isianClean.yield_fg_bp;
         if (y.ada) {
@@ -502,8 +519,6 @@
 
     function cleanSection() {
         const A = S.auto.clean, F = S.form, o = off('simpanClean'), i = F.isianClean;
-        const parting = A.bahanParting;
-        const partingHint = parting.kg !== null ? `Fresh ${fmt(parting.fresh) || '0'} kg, Thawing ${fmt(parting.thawing) || '0'} kg` : '';
         return `<section class="sec clean">
             <div class="sec-head"><div><h2>Clean</h2><span class="halaman">Halaman 3 dari 4</span></div>${closedNote('clean')}</div>
             <div class="shiftrow">
@@ -520,7 +535,7 @@
                 ${pairRow('Total KW 1', 'isianClean.kw1', A.kw1, o)}
                 ${pairRow('Total KW 2', 'isianClean.kw2', A.kw2, o)}
                 ${pairRow('Griller Mix / Ayam ATU', 'isianClean.griller_mix', A.grillerMix, o)}
-                ${pairRow('Bahan Parting', 'isianClean.bahan_parting', parting, o, ['Ekor', 'Kg'], partingHint)}
+                ${pairRow('Bahan Parting', 'isianClean.bahan_parting', A.bahanParting, o)}
                 <div class="row"><div class="lbl">Jenis bahan parting</div><div class="val">${jenisRadios('isianClean.bahan_parting_jenis', i.bahan_parting_jenis === null ? 'null' : i.bahan_parting_jenis, o)}</div></div>
                 ${pairRow('Bahan Boneless', 'isianClean.bahan_boneless', A.bahanBoneless, o)}
                 <div class="row"><div class="lbl">Jenis bahan boneless</div><div class="val">${jenisRadios('isianClean.bahan_boneless_jenis', i.bahan_boneless_jenis === null ? 'null' : i.bahan_boneless_jenis, o)}</div></div>
@@ -538,6 +553,9 @@
 
             <h3 class="sub">Outstanding</h3>
             <textarea data-bind="outstandingClean" maxlength="5000" ${o}>${esc(F.outstandingClean)}</textarea>
+
+            <h3 class="sub">Pemeriksaan akhir</h3>
+            <div id="sisaBox">${sisaBlock()}</div>
 
             <div class="sec-foot"><button type="button" class="btn clean" data-act="closing" data-tahap="clean" ${off('closingClean')}>Closing Clean</button></div>
         </section>`;
@@ -611,6 +629,7 @@
         setPath(S.form, el.dataset.bind, v);
         setDirty(true);
         if (el.dataset.bind === 'memakaiPlastikKarung') $('packBox').innerHTML = packagingBlock();
+        if (el.dataset.bind === 'isianClean.sisa_plastik') $('sisaBox').innerHTML = sisaBlock();
     });
 
     $('formRoot').addEventListener('click', e => {
@@ -669,10 +688,14 @@
         if (tahap === 'clean') {
             if (blank((F.shiftClean || '').trim())) { toast('Isi Shift Clean dulu.', true); $('shiftClean').focus(); return; }
             if (blank((F.kodeProduksi || '').trim())) { toast('Kode produksi masih kosong.', true); $('kodeProduksi').focus(); return; }
-            if (F.memakaiPlastikKarung === null) { toast('Jawab dulu: plastik dan karung dipakai?', true); $('askPack').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
-            if (F.memakaiPlastikKarung === true && ((F.packaging.plastik || []).length < 1 || (F.packaging.karung || []).length < 1)) {
-                toast('Isi minimal satu baris Plastik dan satu baris Karung.', true); $('packBox').scrollIntoView({ behavior: 'smooth' }); return;
+            if (F.memakaiPlastikKarung === null) { toast('Jawab dulu: ada pengambilan stok dari warehouse?', true); $('askPack').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+            const adaBaris = PACK.some(([k]) => (F.packaging[k] || []).some(r => Object.values(r).some(x => String(x ?? '').trim() !== '')));
+            if (F.memakaiPlastikKarung === true && !adaBaris) {
+                toast('Isi minimal satu baris di Packaging & Labelling.', true); $('packBox').scrollIntoView({ behavior: 'smooth' }); return;
             }
+            const i = F.isianClean;
+            if (i.sisa_plastik === null) { toast('Jawab dulu: ada sisa plastik kemasan di area proses?', true); $('askSisa').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+            if (i.sisa_plastik === true && blank((i.sisa_plastik_keterangan || '').trim())) { toast('Isi keterangan sisa plastik.', true); $('sisaKet').focus(); return; }
         }
         if (tahap !== 'spv' && !(await simpan(true))) return;
 
@@ -792,14 +815,16 @@
         const mr = iC.hasil_marinasi;
         const yfg = C.yieldFgBp.persen !== null ? C.yieldFgBp.persen : iC.yield_fg_bp;
 
-        const m = F.memakaiPlastikKarung;
         const packRows = (key, min) => {
-            if ((key === 'plastik' || key === 'karung') && m === false) return `<tr><td colspan="4" class="c"><i>Tidak ada</i></td></tr>`;
+            if (tampilTidakAda(key)) return `<tr><td colspan="4" class="c"><i>Tidak ada</i></td></tr>`;
             const rows = (F.packaging[key] || []).slice();
             while (rows.length < min) rows.push({ nama: '', qty: '', kode_karung: '', keterangan: '' });
             return rows.map(r => `<tr><td>${esc(r.nama)}</td><td>${esc(r.qty)}</td><td>${esc(r.kode_karung)}</td><td>${esc(r.keterangan)}</td></tr>`).join('');
         };
         const packHtml = PACK.map(([k, l, min]) => `<tr><td colspan="4" class="band">${l}</td></tr>${packRows(k, min)}`).join('');
+
+        const sisa = iC.sisa_plastik === true ? 'Ada' : (iC.sisa_plastik === false ? 'Tidak ada' : '-');
+        const sisaKet = iC.sisa_plastik === true ? `<br>Keterangan: ${esc(iC.sisa_plastik_keterangan)}` : '';
 
         const sig = (k, label) => {
             const c = S.closing[k];
@@ -882,6 +907,8 @@
 
         <div class="pp">${hdr(4)}
             <h6>Outstanding</h6><div class="out" style="min-height:120px">${esc(F.outstandingClean)}</div>
+            <h6>Pemeriksaan Akhir</h6>
+            <div class="box" style="font-size:7.5pt">Apakah terdapat sisa plastik kemasan yang tertinggal di area proses? <b>${sisa}</b>${sisaKet}</div>
             <table class="sgn"><tr><td colspan="2"><b>Prepared By,</b></td><td><b>Approved By,</b></td></tr>
                 <tr>${sig('dirty', 'Foreman Dirty')}${sig('clean', 'Foreman Clean')}${sig('spv', 'Production SPV')}</tr></table>
         </div></div>`;

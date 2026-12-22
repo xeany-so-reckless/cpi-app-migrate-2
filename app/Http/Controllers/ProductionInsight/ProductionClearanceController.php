@@ -182,7 +182,7 @@ class ProductionClearanceController extends Controller
             'isian_dirty'            => ['nullable', 'array'],
             'isian_clean'            => ['nullable', 'array'],
             'checklist_dirty'        => ['nullable', 'array', 'max:5'],
-            'checklist_clean'        => ['nullable', 'array', 'max:6'],
+            'checklist_clean'        => ['nullable', 'array', 'max:5'],
             'memakai_plastik_karung' => ['nullable', 'boolean'],
             'packaging'              => ['nullable', 'array'],
             'outstanding_dirty'      => ['nullable', 'string', 'max:5000'],
@@ -235,7 +235,7 @@ class ProductionClearanceController extends Controller
                     $c->isian_clean = $this->bersihkanIsianClean((array) ($in['isian_clean'] ?? []));
                 }
                 if ($request->has('checklist_clean')) {
-                    $c->checklist_clean = $this->bersihkanChecklist((array) ($in['checklist_clean'] ?? []), 6);
+                    $c->checklist_clean = $this->bersihkanChecklist((array) ($in['checklist_clean'] ?? []), 5);
                 }
                 if ($request->has('memakai_plastik_karung')) {
                     $c->memakai_plastik_karung = isset($in['memakai_plastik_karung']) ? (bool) $in['memakai_plastik_karung'] : null;
@@ -334,19 +334,26 @@ class ProductionClearanceController extends Controller
                 }
 
                 if ($c->memakai_plastik_karung === null) {
-                    $this->gagal('Jawab dulu: apakah plastik dan karung dipakai saat proses?', 422);
+                    $this->gagal('Jawab dulu: apakah ada pengambilan stok dari warehouse?', 422);
                 }
 
                 $pack = $c->packagingLengkap();
                 if ($c->memakai_plastik_karung) {
-                    if (count($pack['plastik']) < 1 || count($pack['karung']) < 1) {
-                        $this->gagal('Plastik dan karung dipakai, jadi tabel Plastik dan Karung wajib diisi minimal satu baris masing-masing.', 422);
+                    $jumlahBaris = array_sum(array_map('count', $pack));
+                    if ($jumlahBaris < 1) {
+                        $this->gagal('Ada pengambilan stok, jadi tabel Packaging & Labelling wajib diisi minimal satu baris.', 422);
                     }
                 } else {
-                    // Tidak dipakai: kosongkan, form akan menampilkan "Tidak ada".
-                    $pack['plastik'] = [];
-                    $pack['karung'] = [];
-                    $c->packaging = $pack;
+                    // Tidak ada: kosongkan semua tabel, form menampilkan "Tidak ada".
+                    $c->packaging = ProductionClearance::packagingDefault();
+                }
+
+                $isian = $c->isianCleanLengkap();
+                if ($isian['sisa_plastik'] === null) {
+                    $this->gagal('Jawab dulu: apakah terdapat sisa plastik kemasan yang tertinggal di area proses?', 422);
+                }
+                if ($isian['sisa_plastik'] && blank($isian['sisa_plastik_keterangan'])) {
+                    $this->gagal('Ada sisa plastik kemasan, jadi keterangannya wajib diisi.', 422);
                 }
 
                 $c->kode_produksi = $kode;
@@ -547,7 +554,7 @@ class ProductionClearanceController extends Controller
             ->distinct()->pluck('users.name')->take(3)->all();
 
         if ($tallyBaris === 0) {
-            $catatan[] = 'Belum ada data Tally Pro pada tanggal ini. Baris KW 1, KW 2, Griller Mix, dan Bahan Boneless dikosongkan.';
+            $catatan[] = 'Belum ada data Tally Pro pada tanggal ini. Form Hasil Produksi Karkas, baris KW 1, KW 2, Griller Mix, Bahan Parting, dan Bahan Boneless dikosongkan.';
         }
 
         // ---------- Serah Terima per kode produk (kg tidak termasuk reject) ----------
@@ -613,22 +620,13 @@ class ProductionClearanceController extends Controller
         ];
 
         // ================== HALAMAN CLEAN ==================
-        $partingFresh = $this->hitung($fresh, $cfg['clean']['bahan_parting_fresh'], false);
-        $partingThawing = $this->hitung($tally, $cfg['clean']['bahan_parting_thawing'], true);
-        $partingAda = $partingFresh['ada'] || $partingThawing['ada'];
-
         $clean = [
             'kw1'            => $this->hitung($tally, $cfg['clean']['kw1']),
             'kw2'            => $this->hitung($tally, $cfg['clean']['kw2']),
             'grillerMix'     => $this->hitung($tally, $cfg['clean']['griller_mix']),
             'grillerFresh'   => $this->hitung($fresh, $cfg['clean']['griller_fresh'], false),
-            'bahanParting'   => [
-                'ada'     => $partingAda,
-                'ekor'    => $partingThawing['ekor'],
-                'kg'      => $partingAda ? round(($partingFresh['kg'] ?? 0) + ($partingThawing['kg'] ?? 0), 1) : null,
-                'fresh'   => $partingFresh['kg'],
-                'thawing' => $partingThawing['kg'],
-            ],
+            // Bahan Parting hanya dari Tally Pro.
+            'bahanParting'   => $this->hitung($tally, $cfg['clean']['bahan_parting_thawing']),
             'bahanBoneless'  => $this->hitung($tally, $cfg['clean']['bahan_boneless']),
             'yieldFgBp'      => [
                 'ada'      => $ph->isNotEmpty(),
@@ -637,6 +635,7 @@ class ProductionClearanceController extends Controller
                 'persen'   => ($ph->isNotEmpty() && $phNetto > 0) ? round($phFg / $phNetto * 100, 2) : null,
                 'jumlahPo' => $ph->count(),
             ],
+            // Baris 1: Form Hasil Produksi Karkas (dari Tally Pro).
             'checklist'      => [
                 $this->barisChecklist($tallyBaris, 'baris', $tallyOperator),
             ],
@@ -842,6 +841,8 @@ class ProductionClearanceController extends Controller
     {
         $jenis = fn ($v) => in_array($v, ['fresh', 'thawing'], true) ? $v : null;
 
+        $sisa = is_bool($in['sisa_plastik'] ?? null) ? $in['sisa_plastik'] : null;
+
         $out = [
             'packing_rit'          => $this->angka($in['packing_rit'] ?? null, true),
             'bahan_parting_jenis'  => $jenis($in['bahan_parting_jenis'] ?? null),
@@ -849,6 +850,8 @@ class ProductionClearanceController extends Controller
             'yield_fg_bp'          => $this->angka($in['yield_fg_bp'] ?? null),
             'downtime_menit'       => $this->angka($in['downtime_menit'] ?? null, true),
             'root_cause'           => $this->teks($in['root_cause'] ?? '', 2000),
+            'sisa_plastik'            => $sisa,
+            'sisa_plastik_keterangan' => $sisa ? $this->teks($in['sisa_plastik_keterangan'] ?? '', 500) : '',
         ];
 
         foreach (['kw1', 'kw2', 'griller_mix', 'griller_fresh', 'bahan_parting', 'bahan_boneless', 'hasil_marinasi'] as $kunci) {

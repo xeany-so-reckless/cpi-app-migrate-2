@@ -31,6 +31,8 @@ class ProductionClearance extends Model
         'isian_clean',
         'checklist_dirty',
         'checklist_clean',
+        // Jawaban "Apakah ada pengambilan stok dari warehouse?"
+        // (true = Ada, false = Tidak ada). Nama kolom lama dipertahankan.
         'memakai_plastik_karung',
         'packaging',
         'outstanding_dirty',
@@ -194,6 +196,12 @@ class ProductionClearance extends Model
 
             'downtime_menit'       => null,
             'root_cause'           => '',
+
+            // "Apakah terdapat sisa plastik kemasan yang tertinggal di area
+            // proses?" null = belum dijawab, true = Ada, false = Tidak ada.
+            // Keterangan wajib diisi kalau Ada.
+            'sisa_plastik'            => null,
+            'sisa_plastik_keterangan' => '',
         ];
     }
 
@@ -208,12 +216,12 @@ class ProductionClearance extends Model
     }
 
     /**
-     * Enam baris checklist Clean (Form Air Blast Freezer sudah dihapus
-     * dari revisi ini). Baris 1 (Tally Produksi Bersih) otomatis.
+     * Lima baris checklist Clean (Tally Produksi Bersih sudah dihapus).
+     * Baris 1 (Form Hasil Produksi Karkas) terisi otomatis dari Tally Pro.
      */
     public static function checklistCleanDefault(): array
     {
-        return array_fill(0, 6, ['diserahkan_oleh' => '', 'keterangan' => '']);
+        return array_fill(0, 5, ['diserahkan_oleh' => '', 'keterangan' => '']);
     }
 
     /**
@@ -246,7 +254,15 @@ class ProductionClearance extends Model
 
     public function checklistCleanLengkap(): array
     {
-        return $this->gabungChecklist(self::checklistCleanDefault(), $this->checklist_clean);
+        $tersimpan = array_values($this->checklist_clean ?? []);
+
+        // Data lama berisi 6 baris, baris pertamanya Tally Produksi Bersih
+        // yang sudah dihapus. Lewati saat ditampilkan; database tidak diubah.
+        if (count($tersimpan) === 6) {
+            $tersimpan = array_slice($tersimpan, 1);
+        }
+
+        return $this->gabungChecklist(self::checklistCleanDefault(), $tersimpan);
     }
 
     public function packagingLengkap(): array

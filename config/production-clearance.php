@@ -41,12 +41,15 @@ return [
         // Sumber: Produksi Fresh (produksi_fresh). Hanya qty (kg) yang
         // tercatat - jumlah ekor diketik manual.
         'griller_fresh'       => [72, 73, 78],
-        'bahan_parting_fresh' => [92, 93, 94, 95],
 
-        // Bahan Parting jenis Thawing (sumber Tally Pro). KOSONG dulu:
-        // kode 46 (Griller BB Others Parting) belum jelas masuk sini,
-        // jadi dibiarkan manual. Kalau sudah dipastikan, isi [46].
-        'bahan_parting_thawing' => [],
+        // Bahan Parting: HANYA dari Tally Pro (ekor dan kg).
+        // 37-45 Griller BB, 46 Griller BB Others Parting.
+        'bahan_parting_thawing' => range(37, 46),
+
+        // Sengaja kosong: Bahan Parting tidak lagi diambil dari Produksi
+        // Fresh. Kunci ini masih dibaca controller, jadi jangan dihapus
+        // sebelum controller diperbarui.
+        'bahan_parting_fresh' => [],
 
         // "Hasil Marinasi" tidak punya produk di database -> selalu manual.
     ],
@@ -74,9 +77,8 @@ return [
     ],
 
     // ---------- Dicatat saja: sengaja TIDAK dipetakan ----------
-    // 37-45  Griller BB (bahan baku, tidak ada barisnya di form)
-    // 46     Griller BB Others Parting (belum jelas, lihat catatan di atas)
     // 59     YM Tunggir 1 Kg FZ (by-product tanpa baris di form)
     // 60     Maras 1 Kg FZ (by-product tanpa baris di form)
     // 47-58, 69, 83, 84  Parting jadi (bukan Bahan Parting)
+    // 92-95  Bahan Parting Fresh (form hanya mengambil dari Tally Pro)
 ];
