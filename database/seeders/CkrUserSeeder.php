@@ -33,7 +33,7 @@ class CkrUserSeeder extends Seeder
         $employeeCode = 'CKR01';
         $data = [
             'name'       => 'RIA DWI SAFITRI',
-            'password'   => Hash::make('CKRJBG01'),
+            'password'   => Hash::make('1819'),
             'updated_at' => now(),
         ];
 
