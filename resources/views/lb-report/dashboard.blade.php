@@ -61,7 +61,7 @@
         <button onclick="loadRekapData()" class="bg-gray-100 hover:bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm font-bold transition">
           <i class="fas fa-sync-alt mr-1"></i> Refresh
         </button>
-                <button onclick="downloadExcelHarian()" class="bg-emerald-500 hover:bg-emerald-600 text-white px-4 py-2 rounded-lg text-sm font-bold transition">
+        <button onclick="downloadExcelHarian()" class="bg-emerald-500 hover:bg-emerald-600 text-white px-4 py-2 rounded-lg text-sm font-bold transition">
           <i class="fas fa-file-excel mr-1"></i> Excel
         </button>
         <button onclick="downloadExcelHanging()" class="bg-orange-500 hover:bg-orange-600 text-white px-4 py-2 rounded-lg text-sm font-bold transition">
@@ -197,9 +197,13 @@
                   <div class="text-[9px] font-bold text-slate-400 uppercase tracking-widest mb-1">Kg Basah</div>
                   <div class="text-xs font-bold text-slate-800" id="mdKgBasah">...</div>
                 </div>
-                <div class="col-span-2">
+                <div>
                   <div class="text-[9px] font-bold text-slate-400 uppercase tracking-widest mb-1">Jam Truk Datang</div>
                   <div class="text-xs font-bold text-slate-800 flex items-center gap-1"><i class="far fa-clock text-slate-400"></i> <span id="mdJamDatang">...</span></div>
+                </div>
+                <div>
+                  <div class="text-[9px] font-bold text-slate-400 uppercase tracking-widest mb-1">Waktu Tunggu Bongkar</div>
+                  <div class="text-xs font-bold text-orange-600 flex items-center gap-1"><i class="fas fa-hourglass-half text-orange-400"></i> <span id="mdWaktuTunggu">...</span></div>
                 </div>
               </div>
  
@@ -245,6 +249,10 @@
                        <div class="text-[9px] font-bold text-slate-400 uppercase tracking-widest text-center mb-1.5">Proses Selesai</div>
                        <div class="bg-white text-emerald-600 text-center py-2.5 rounded-lg border border-emerald-200 font-black text-sm shadow-sm" id="mdJamSelesai">...</div>
                     </div>
+                 </div>
+                 <div class="mt-3 flex justify-between items-center bg-orange-50 rounded-xl px-4 py-3 border border-orange-100">
+                    <span class="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Total Waktu Proses</span>
+                    <span class="text-sm font-black text-orange-600" id="mdTotalProses">...</span>
                  </div>
               </div>
             </div>
@@ -370,6 +378,22 @@
       else if (polaWaktu && polaWaktu.length === 1) return [polaWaktu[0], "-"];
       return ["-", "-"];
     }
+
+    // Selisih dua jam (HH:mm). Kalau jam akhir lebih kecil, dianggap lewat tengah malam.
+    function hitungDurasi(mulai, selesai) {
+      const keMenit = (waktu) => {
+        const m = String(waktu || "").match(/(\d{1,2}):(\d{2})/);
+        return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+      };
+      const awal = keMenit(mulai);
+      const akhir = keMenit(selesai);
+      if (awal === null || akhir === null) return "-";
+
+      const selisih = (akhir - awal + 1440) % 1440;
+      const jam = Math.floor(selisih / 60);
+      const menit = selisih % 60;
+      return jam > 0 ? `${jam} jam ${menit} menit` : `${menit} menit`;
+    }
  
     async function loadRekapData() {
       let tgl = document.getElementById('filterTanggal').value;
@@ -449,7 +473,7 @@
       document.getElementById('modalDetail').classList.remove('hidden');
       document.getElementById('modalDetail').classList.add('flex');
  
-      const elementsToReset = ['mdBreadcrumbRit', 'mdRitLabel', 'mdTanggal', 'mdNoRit', 'mdSize', 'mdEkspedisi', 'mdNoPolisi', 'mdArea', 'mdJamDatang', 'mdTotalEkor', 'mdTotalKg', 'mdAbw', 'mdNoSppa', 'mdKgBasah', 'mdKeterangan', 'mdAyamDiterima', 'mdEkorDta', 'mdSelisih', 'mdStatusHanging', 'mdMati', 'mdUndersizeKg', 'mdBeratReject', 'uUndersize', 'uSizeMasuk', 'uOversize', 'mdJamBongkar', 'mdJamSelesai', 'mdNoSppaHeader', 'mdNoPolisiHeader', 'mdPoHeader'];
+      const elementsToReset = ['mdBreadcrumbRit', 'mdRitLabel', 'mdTanggal', 'mdNoRit', 'mdSize', 'mdEkspedisi', 'mdNoPolisi', 'mdArea', 'mdJamDatang', 'mdWaktuTunggu', 'mdTotalProses', 'mdTotalEkor', 'mdTotalKg', 'mdAbw', 'mdNoSppa', 'mdKgBasah', 'mdKeterangan', 'mdAyamDiterima', 'mdEkorDta', 'mdSelisih', 'mdStatusHanging', 'mdMati', 'mdUndersizeKg', 'mdBeratReject', 'uUndersize', 'uSizeMasuk', 'uOversize', 'mdJamBongkar', 'mdJamSelesai', 'mdNoSppaHeader', 'mdNoPolisiHeader', 'mdPoHeader'];
       elementsToReset.forEach(id => {
         let el = document.getElementById(id);
         if (el) el.innerText = "...";
@@ -496,6 +520,8 @@
       let jamSplit = bersihkanFormatJam(data.jamHanging);
       document.getElementById('mdJamBongkar').innerText = jamSplit[0];
       document.getElementById('mdJamSelesai').innerText = jamSplit[1];
+      document.getElementById('mdWaktuTunggu').innerText = hitungDurasi(data.jamDatang, jamSplit[0]);
+      document.getElementById('mdTotalProses').innerText = hitungDurasi(jamSplit[0], jamSplit[1]);
  
       document.getElementById('mdAyamDiterima').innerText = (data.ayamDiterima || 0).toLocaleString('id-ID');
       document.getElementById('mdEkorDta').innerText = (data.totalEkorDta || 0).toLocaleString('id-ID');
@@ -544,7 +570,8 @@
         alert("Gagal mengunduh Excel: " + err.message);
       }
     }
-      async function downloadExcelHanging() {
+
+    async function downloadExcelHanging() {
       const tgl = document.getElementById('filterTanggal').value;
       if (!tgl) return alert("Pilih tanggal dulu!");
 
