@@ -251,7 +251,7 @@
                     </div>
                  </div>
                  <div class="mt-3 flex justify-between items-center bg-orange-50 rounded-xl px-4 py-3 border border-orange-100">
-                    <span class="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Total Waktu (Datang - Selesai)</span>
+                    <span class="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Total Waktu Proses</span>
                     <span class="text-sm font-black text-orange-600" id="mdTotalProses">...</span>
                  </div>
               </div>
@@ -520,8 +520,8 @@
       let jamSplit = bersihkanFormatJam(data.jamHanging);
       document.getElementById('mdJamBongkar').innerText = jamSplit[0];
       document.getElementById('mdJamSelesai').innerText = jamSplit[1];
-      document.getElementById('mdWaktuTunggu').innerText = hitungDurasi(data.jamDatang, jamSplit[0]);
-      document.getElementById('mdTotalProses').innerText = hitungDurasi(data.jamDatang, jamSplit[1]);
+      document.getElementById('mdWaktuTunggu').innerText = hitungDurasi(data.jamDatang, jamSplit[1]);
+      document.getElementById('mdTotalProses').innerText = hitungDurasi(jamSplit[0], jamSplit[1]);
  
       document.getElementById('mdAyamDiterima').innerText = (data.ayamDiterima || 0).toLocaleString('id-ID');
       document.getElementById('mdEkorDta').innerText = (data.totalEkorDta || 0).toLocaleString('id-ID');
