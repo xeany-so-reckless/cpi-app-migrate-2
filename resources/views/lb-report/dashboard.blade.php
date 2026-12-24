@@ -202,7 +202,7 @@
                   <div class="text-xs font-bold text-slate-800 flex items-center gap-1"><i class="far fa-clock text-slate-400"></i> <span id="mdJamDatang">...</span></div>
                 </div>
                 <div>
-                  <div class="text-[9px] font-bold text-slate-400 uppercase tracking-widest mb-1">Jarak Waktu tunggu dari datang sampai selesai bongkar</div>
+                  <div class="text-[9px] font-bold text-slate-400 uppercase tracking-widest mb-1">Jeda Waktu Tunggu</div>
                   <div class="text-xs font-bold text-orange-600 flex items-center gap-1"><i class="fas fa-hourglass-half text-orange-400"></i> <span id="mdWaktuTunggu">...</span></div>
                 </div>
               </div>
