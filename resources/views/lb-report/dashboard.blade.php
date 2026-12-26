@@ -520,7 +520,7 @@
       let jamSplit = bersihkanFormatJam(data.jamHanging);
       document.getElementById('mdJamBongkar').innerText = jamSplit[0];
       document.getElementById('mdJamSelesai').innerText = jamSplit[1];
-      document.getElementById('mdWaktuTunggu').innerText = hitungDurasi(data.jamDatang, jamSplit[1]);
+      document.getElementById('mdWaktuTunggu').innerText = hitungDurasi(data.jamDatang, jamSplit[0]);
       document.getElementById('mdTotalProses').innerText = hitungDurasi(jamSplit[0], jamSplit[1]);
  
       document.getElementById('mdAyamDiterima').innerText = (data.ayamDiterima || 0).toLocaleString('id-ID');
